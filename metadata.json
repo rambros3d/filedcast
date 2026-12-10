@@ -1,0 +1,6 @@
+{
+  "name": "Fieldcast Studio",
+  "description": "Open-source, local-first, serverless P2P podcast and video recording studio with lossless 48kHz WAV capture, progressive P2P track sync, and Tauri 2 native architecture.",
+  "requestFramePermissions": ["camera", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

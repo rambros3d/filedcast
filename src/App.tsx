@@ -1,0 +1,1337 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { UserPlus } from 'lucide-react';
+import {
+  QUALITY_PRESETS,
+  type ChatMessage,
+  type KnockRequest,
+  type LanAnnouncement,
+  type MarkerCategory,
+  type MediaSourceItem,
+  type PeerNode,
+  type PeerRole,
+  type QualityPresetId,
+  type RecordingState,
+  type SoundPad,
+  type StoredChunk,
+  type StudioCommand,
+  type StudioMarker,
+  type StudioSession,
+} from './core/types';
+import { saveMarker, saveSession } from './core/vaultDb';
+import { DEFAULT_SOUND_PADS, StudioAudioBus } from './engine/audioBus';
+import { DualTrackLocalRecorder } from './engine/localRecorder';
+import { HybridTransportCoordinator } from './engine/hybridTransport';
+import { ProgramCompositor } from './engine/programCompositor';
+import { RoomSignalingService } from './engine/roomSignaling';
+import { RtmpBridgeClient } from './engine/rtmpClient';
+import { getRuntimeCapabilities } from './engine/runtimeBridge';
+import { VideoEffectPipeline } from './engine/videoEffects';
+import { useBroadcastStore } from './stores/useBroadcastStore';
+import { createDefaultVideoSettings, useEffectsStore } from './stores/useEffectsStore';
+import { useRtmpStore } from './stores/useRtmpStore';
+import { ConnectPeerModal } from './components/ConnectPeerModal';
+import { GreenRoomView } from './components/GreenRoomView';
+import { GuestKnockScreen, type GuestKnockStatus } from './components/GuestKnockScreen';
+import { NativeStackView } from './components/NativeStackView';
+import { StudioStageView } from './components/StudioStageView';
+import { VaultView } from './components/VaultView';
+
+type AppView = 'greenroom' | 'studio' | 'vault' | 'native' | 'guest-knock';
+
+function makeLocalPeerId(): string {
+  const existing = sessionStorage.getItem('fieldcast_peer_id');
+  if (existing) return existing;
+  const fresh = `peer-${crypto.randomUUID().slice(0, 8)}`;
+  sessionStorage.setItem('fieldcast_peer_id', fresh);
+  return fresh;
+}
+
+function makeRoomCode(): string {
+  const existing = sessionStorage.getItem('fieldcast_room_code');
+  if (existing) return existing;
+  const num = Math.floor(1000 + Math.random() * 9000);
+  const code = `FC-${num}`;
+  sessionStorage.setItem('fieldcast_room_code', code);
+  return code;
+}
+
+function getInviteRoomFromUrl(): string | null {
+  if (typeof window === 'undefined') return null;
+  const params = new URLSearchParams(window.location.search);
+  const join = params.get('join')?.trim();
+  return join ? join.toUpperCase() : null;
+}
+
+export default function App() {
+  const localPeerId = useMemo(() => makeLocalPeerId(), []);
+  const runtime = useMemo(() => getRuntimeCapabilities(), []);
+  const initialInviteCode = useMemo(() => getInviteRoomFromUrl(), []);
+
+  // Navigation & Theme
+  const [view, setView] = useState<AppView>(initialInviteCode ? 'guest-knock' : 'greenroom');
+  const [darkMode, setDarkMode] = useState(true);
+  const [connectOpen, setConnectOpen] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+  const [vaultRefreshToken, setVaultRefreshToken] = useState(0);
+
+  // Studio Identity & Preferences
+  const [roomCode, setRoomCode] = useState(() => initialInviteCode || makeRoomCode());
+  const [displayName, setDisplayName] = useState(
+    () =>
+      localStorage.getItem('fc_name') || (initialInviteCode ? 'Studio Guest' : 'Studio Host')
+  );
+  const [roomTitle, setRoomTitle] = useState(
+    () => localStorage.getItem('fc_room') || 'Episode 01 — Local Master'
+  );
+  const [role, setRole] = useState<PeerRole>(initialInviteCode ? 'guest' : 'host');
+  const [qualityPreset, setQualityPreset] = useState<QualityPresetId>('1080p-wav');
+  const [rawStudioAudio, setRawStudioAudio] = useState(true);
+  const [mixSoundboardIntoWav, setMixSoundboardIntoWav] = useState(false);
+
+  // Knock-to-Enter State (Host queue + Guest waiting status)
+  const [knocks, setKnocks] = useState<KnockRequest[]>([]);
+  const [knockStatus, setKnockStatus] = useState<GuestKnockStatus>('ready');
+  const [knockMessage, setKnockMessage] = useState<string | null>(null);
+  const [hostNameHint, setHostNameHint] = useState<string | null>(null);
+
+  // Hardware & Multi-Source Local Streams
+  const [cameras, setCameras] = useState<MediaDeviceInfo[]>([]);
+  const [microphones, setMicrophones] = useState<MediaDeviceInfo[]>([]);
+  const [selectedCameraId, setSelectedCameraId] = useState('');
+  const [selectedMicId, setSelectedMicId] = useState('');
+  const [localSources, setLocalSources] = useState<MediaSourceItem[]>([]);
+  const [mediaError, setMediaError] = useState<string | null>(null);
+  const [micMuted, setMicMuted] = useState(false);
+  const [cameraOff, setCameraOff] = useState(false);
+  const [audioLevelDb, setAudioLevelDb] = useState(-60);
+
+  // Live P2P & Discovery State
+  const [lanBeaconConnected, setLanBeaconConnected] = useState(false);
+  const [lanPeers, setLanPeers] = useState<LanAnnouncement[]>([]);
+  const [peers, setPeers] = useState<PeerNode[]>([]);
+
+  // Recording, Markers, Soundboard & Chat State
+  const [activeSession, setActiveSession] = useState<StudioSession | null>(null);
+  const [recordingState, setRecordingState] = useState<RecordingState>('idle');
+  const [countdownSeconds, setCountdownSeconds] = useState(0);
+  const [elapsedUs, setElapsedUs] = useState(0);
+  const [localChunksSaved, setLocalChunksSaved] = useState(0);
+  const [localBytesSaved, setLocalBytesSaved] = useState(0);
+  const [markers, setMarkers] = useState<StudioMarker[]>([]);
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
+  const [soundPads, setSoundPads] = useState<SoundPad[]>(DEFAULT_SOUND_PADS);
+  const [activePadId, setActivePadId] = useState<string | null>(null);
+  const [commandLog, setCommandLog] = useState<
+    Array<{ ts: number; direction: 'out' | 'in' | 'local'; summary: string }>
+  >([]);
+
+  // Zustand Stores
+  const scenes = useBroadcastStore((s) => s.scenes);
+  const activeSceneId = useBroadcastStore((s) => s.activeSceneId);
+  const transitionMode = useBroadcastStore((s) => s.transitionMode);
+  const lowerThirds = useBroadcastStore((s) => s.lowerThirds);
+  const activeLowerThirdId = useBroadcastStore((s) => s.activeLowerThirdId);
+  const tickerEnabled = useBroadcastStore((s) => s.tickerEnabled);
+  const tickerText = useBroadcastStore((s) => s.tickerText);
+  const showBugEnabled = useBroadcastStore((s) => s.showBugEnabled);
+  const reconcileSceneSources = useBroadcastStore((s) => s.reconcileSceneSources);
+
+  const videoEffectsBySource = useEffectsStore((s) => s.videoBySourceId);
+  const audioEffects = useEffectsStore((s) => s.audio);
+  const setAutoLightLift = useEffectsStore((s) => s.setAutoLightLift);
+
+  const rtmpTargets = useRtmpStore((s) => s.targets);
+  const rtmpBitrateKbps = useRtmpStore((s) => s.videoBitrateKbps);
+  const recordProgramMaster = useRtmpStore((s) => s.recordProgramMaster);
+  const isLiveRtmp = useRtmpStore((s) => s.isLive);
+  const setRtmpLiveState = useRtmpStore((s) => s.setLiveState);
+  const setFfmpegAvailable = useRtmpStore((s) => s.setFfmpegAvailable);
+
+  // Mutable Engine Refs
+  const audioBusRef = useRef<StudioAudioBus | null>(null);
+  const signalRef = useRef<RoomSignalingService | null>(null);
+  const meshRef = useRef<HybridTransportCoordinator | null>(null);
+  const compositorRef = useRef<ProgramCompositor | null>(null);
+  const rtmpClientRef = useRef<RtmpBridgeClient | null>(null);
+  const recorderRef = useRef<DualTrackLocalRecorder | null>(null);
+  const videoPipelinesRef = useRef<Map<string, VideoEffectPipeline>>(new Map());
+  const primaryRawStreamRef = useRef<MediaStream | null>(null);
+  const localSourcesRef = useRef<MediaSourceItem[]>([]);
+  const recStartPerfRef = useRef<number>(0);
+  const activeSessionRef = useRef<StudioSession | null>(null);
+  const recordingStateRef = useRef<RecordingState>('idle');
+  const displayNameRef = useRef(displayName);
+  const roleRef = useRef(role);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  activeSessionRef.current = activeSession;
+  recordingStateRef.current = recordingState;
+  localSourcesRef.current = localSources;
+  displayNameRef.current = displayName;
+  roleRef.current = role;
+
+  const notify = useCallback((msg: string) => {
+    setToast(msg);
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setToast(null), 3600);
+  }, []);
+
+  const logCommand = useCallback((direction: 'out' | 'in' | 'local', summary: string) => {
+    setCommandLog((prev) => [{ ts: Date.now(), direction, summary }, ...prev.slice(0, 49)]);
+  }, []);
+
+  // Combined allSources roster for Host Scene Switching (Local sources + all connected Guests' cameras & screens)
+  const allSources = useMemo<MediaSourceItem[]>(() => {
+    const localUpdated = localSources.map((s) => ({
+      ...s,
+      ownerName: displayName || 'You',
+      ownerRole: role,
+      muted: micMuted,
+      cameraOff: s.kind === 'camera' && s.sourceId === 'local-cam-1' ? cameraOff : s.cameraOff,
+    }));
+    const remoteSources = peers.flatMap((p) => p.sources);
+    return [...localUpdated, ...remoteSources];
+  }, [localSources, peers, displayName, role, micMuted, cameraOff]);
+
+  const primaryLocalCam = useMemo(
+    () => localSources.find((s) => s.sourceId === 'local-cam-1') || localSources.find((s) => s.kind === 'camera') || null,
+    [localSources]
+  );
+
+  // Sync Tailwind v4 `.dark` class on <html>
+  useEffect(() => {
+    const root = document.documentElement;
+    if (darkMode) root.classList.add('dark');
+    else root.classList.remove('dark');
+  }, [darkMode]);
+
+  useEffect(() => {
+    localStorage.setItem('fc_name', displayName);
+  }, [displayName]);
+
+  useEffect(() => {
+    localStorage.setItem('fc_room', roomTitle);
+  }, [roomTitle]);
+
+  // Reconcile Broadcast Scene rosters whenever local or remote sources change
+  useEffect(() => {
+    reconcileSceneSources(allSources);
+  }, [allSources, reconcileSceneSources]);
+
+  // Sync Guest local sources into P2PStudioMesh (triggers dynamic multi-stream renegotiation if needed)
+  useEffect(() => {
+    meshRef.current?.syncLocalSources(localSources);
+  }, [localSources]);
+
+  // Sync on-device Audio DSP settings into StudioAudioBus
+  useEffect(() => {
+    audioBusRef.current?.applyEffects(audioEffects);
+  }, [audioEffects]);
+
+  // Sync on-device Video Effect settings into every active local camera pipeline
+  useEffect(() => {
+    for (const [sourceId, pipeline] of videoPipelinesRef.current.entries()) {
+      const cfg = videoEffectsBySource[sourceId] || createDefaultVideoSettings('meet-auto');
+      pipeline.updateSettings(cfg);
+    }
+  }, [videoEffectsBySource]);
+
+  // Keep Host ProgramCompositor synced with active scene, sources, overlays, and recording/live state
+  useEffect(() => {
+    if (!compositorRef.current) return;
+    const activeScene = scenes.find((s) => s.id === activeSceneId) || scenes[0];
+    if (!activeScene) return;
+    const activeLowerThird = lowerThirds.find((l) => l.id === activeLowerThirdId) || null;
+    compositorRef.current.updateState({
+      scene: activeScene,
+      sources: allSources,
+      roomTitle: roomTitle || 'Fieldcast Studio',
+      isRecording: recordingState === 'recording',
+      isLive: isLiveRtmp,
+      activeLowerThird,
+      tickerEnabled,
+      tickerText,
+      showBugEnabled,
+      transitionMode,
+      slateCountdownRemainingSec: activeScene.countdownSec || 300,
+    });
+  }, [
+    scenes,
+    activeSceneId,
+    allSources,
+    roomTitle,
+    recordingState,
+    isLiveRtmp,
+    lowerThirds,
+    activeLowerThirdId,
+    tickerEnabled,
+    tickerText,
+    showBugEnabled,
+    transitionMode,
+  ]);
+
+  // Acquire primary local camera + mic and attach local VideoEffectPipeline
+  const acquireMedia = useCallback(
+    async (camId = selectedCameraId, micId = selectedMicId) => {
+      if (!navigator.mediaDevices?.getUserMedia) {
+        setMediaError('Browser media capture API is unavailable in this context.');
+        return;
+      }
+      setMediaError(null);
+      const preset = QUALITY_PRESETS[qualityPreset];
+
+      const audioConstraints: MediaTrackConstraints = {
+        deviceId: micId ? { exact: micId } : undefined,
+        sampleRate: { ideal: 48_000 },
+        channelCount: { ideal: 1 },
+        echoCancellation: !rawStudioAudio,
+        noiseSuppression: !rawStudioAudio,
+        autoGainControl: !rawStudioAudio,
+      };
+
+      const videoConstraints: boolean | MediaTrackConstraints = preset.videoEnabled
+        ? {
+            deviceId: camId ? { exact: camId } : undefined,
+            width: { ideal: preset.videoWidth },
+            height: { ideal: preset.videoHeight },
+            frameRate: { ideal: preset.frameRate },
+          }
+        : false;
+
+      try {
+        if (primaryRawStreamRef.current) {
+          primaryRawStreamRef.current.getTracks().forEach((t) => t.stop());
+        }
+
+        let rawStream: MediaStream;
+        try {
+          rawStream = await navigator.mediaDevices.getUserMedia({
+            audio: audioConstraints,
+            video: videoConstraints,
+          });
+        } catch {
+          rawStream = await navigator.mediaDevices.getUserMedia({
+            audio: audioConstraints,
+            video: false,
+          });
+          if (preset.videoEnabled) {
+            setMediaError('Camera unavailable — running in 48kHz audio-only studio mode.');
+          }
+        }
+
+        rawStream.getAudioTracks().forEach((t) => {
+          t.enabled = !micMuted;
+        });
+        rawStream.getVideoTracks().forEach((t) => {
+          t.enabled = !cameraOff;
+        });
+
+        primaryRawStreamRef.current = rawStream;
+
+        if (!audioBusRef.current) {
+          audioBusRef.current = new StudioAudioBus();
+        }
+        audioBusRef.current.attachMicrophone(rawStream);
+        audioBusRef.current.setMicMuted(micMuted);
+        audioBusRef.current.applyEffects(useEffectsStore.getState().audio);
+
+        // Attach or update local VideoEffectPipeline for Primary Camera
+        let processedStream: MediaStream = rawStream;
+        if (rawStream.getVideoTracks().length > 0) {
+          const existingPipe = videoPipelinesRef.current.get('local-cam-1');
+          if (existingPipe) {
+            existingPipe.setRawStream(rawStream);
+            processedStream = existingPipe.getProcessedStream();
+          } else {
+            const initSettings = useEffectsStore.getState().getVideoSettings('local-cam-1');
+            const pipe = new VideoEffectPipeline(
+              'local-cam-1',
+              rawStream,
+              initSettings,
+              (liftPct) => setAutoLightLift('local-cam-1', liftPct)
+            );
+            videoPipelinesRef.current.set('local-cam-1', pipe);
+            processedStream = pipe.getProcessedStream();
+          }
+        }
+
+        const activeVidId = rawStream.getVideoTracks()[0]?.getSettings().deviceId || camId;
+        const activeAudId = rawStream.getAudioTracks()[0]?.getSettings().deviceId || micId;
+
+        const primarySource: MediaSourceItem = {
+          sourceId: 'local-cam-1',
+          streamId: processedStream.id,
+          ownerPeerId: localPeerId,
+          ownerName: displayNameRef.current || 'You',
+          ownerRole: roleRef.current,
+          kind: 'camera',
+          label: 'Primary Camera',
+          stream: processedStream,
+          rawStream,
+          isLocal: true,
+          deviceId: activeVidId,
+          muted: micMuted,
+          cameraOff: cameraOff || !preset.videoEnabled,
+        };
+
+        setLocalSources((prev) => {
+          const extras = prev.filter((s) => s.sourceId !== 'local-cam-1');
+          return [primarySource, ...extras];
+        });
+
+        const devices = await navigator.mediaDevices.enumerateDevices();
+        setCameras(devices.filter((d) => d.kind === 'videoinput'));
+        setMicrophones(devices.filter((d) => d.kind === 'audioinput'));
+
+        if (activeVidId && !camId) setSelectedCameraId(activeVidId);
+        if (activeAudId && !micId) setSelectedMicId(activeAudId);
+      } catch (err) {
+        setMediaError(
+          err instanceof Error
+            ? err.message
+            : 'Camera/microphone permission was denied. Check browser site permissions and retry.'
+        );
+      }
+    },
+    [qualityPreset, rawStudioAudio, selectedCameraId, selectedMicId, micMuted, cameraOff, localPeerId, setAutoLightLift]
+  );
+
+  // Add an additional local camera (Camera 2, overhead cam, etc.) with its own on-device VideoEffectPipeline
+  const handleAddExtraCamera = useCallback(
+    async (deviceId: string, label: string) => {
+      try {
+        const raw = await navigator.mediaDevices.getUserMedia({
+          video: { deviceId: { exact: deviceId }, width: { ideal: 1280 }, height: { ideal: 720 } },
+          audio: false,
+        });
+        const sourceId = `local-cam-${crypto.randomUUID().slice(0, 5)}`;
+        const initSettings = useEffectsStore.getState().getVideoSettings(sourceId);
+        const pipe = new VideoEffectPipeline(sourceId, raw, initSettings, (liftPct) =>
+          setAutoLightLift(sourceId, liftPct)
+        );
+        videoPipelinesRef.current.set(sourceId, pipe);
+        const processed = pipe.getProcessedStream();
+
+        const item: MediaSourceItem = {
+          sourceId,
+          streamId: processed.id,
+          ownerPeerId: localPeerId,
+          ownerName: displayNameRef.current || 'You',
+          ownerRole: roleRef.current,
+          kind: 'camera',
+          label: label.slice(0, 26),
+          stream: processed,
+          rawStream: raw,
+          isLocal: true,
+          deviceId,
+        };
+        setLocalSources((prev) => [...prev, item]);
+        notify(`Attached extra camera: ${item.label}`);
+      } catch {
+        notify('Could not open secondary camera device.');
+      }
+    },
+    [localPeerId, notify, setAutoLightLift]
+  );
+
+  // Add a Screen / Window Share source (supports multiple screens per user!)
+  const handleAddScreenShare = useCallback(async () => {
+    if (!navigator.mediaDevices?.getDisplayMedia) {
+      notify('Screen sharing is not supported in this browser.');
+      return;
+    }
+    try {
+      const screen = await navigator.mediaDevices.getDisplayMedia({
+        video: { frameRate: { ideal: 30 } },
+        audio: false,
+      });
+      const existingScreenCount = localSourcesRef.current.filter((s) => s.kind === 'screen').length;
+      const sourceId = `local-scr-${crypto.randomUUID().slice(0, 5)}`;
+      const label = `Screen ${existingScreenCount + 1}`;
+      const track = screen.getVideoTracks()[0];
+      if (track) {
+        track.onended = () => {
+          setLocalSources((prev) => prev.filter((s) => s.sourceId !== sourceId));
+          recorderRef.current?.attachScreenStream(null);
+        };
+      }
+
+      const item: MediaSourceItem = {
+        sourceId,
+        streamId: screen.id,
+        ownerPeerId: localPeerId,
+        ownerName: displayNameRef.current || 'You',
+        ownerRole: roleRef.current,
+        kind: 'screen',
+        label,
+        stream: screen,
+        isLocal: true,
+      };
+      setLocalSources((prev) => [...prev, item]);
+      recorderRef.current?.attachScreenStream(screen);
+      notify(`${label} attached and ready for scenes.`);
+    } catch {
+      notify('Screen share cancelled.');
+    }
+  }, [localPeerId, notify]);
+
+  const handleRemoveLocalSource = useCallback(
+    (sourceId: string) => {
+      const target = localSourcesRef.current.find((s) => s.sourceId === sourceId);
+      if (!target || sourceId === 'local-cam-1') return;
+      target.rawStream?.getTracks().forEach((t) => t.stop());
+      target.stream.getTracks().forEach((t) => t.stop());
+      const pipe = videoPipelinesRef.current.get(sourceId);
+      if (pipe) {
+        pipe.dispose();
+        videoPipelinesRef.current.delete(sourceId);
+      }
+      setLocalSources((prev) => prev.filter((s) => s.sourceId !== sourceId));
+      notify(`Removed ${target.label}.`);
+    },
+    [notify]
+  );
+
+  // Start Local ISO (+ optional 1080p Program Master on Host) Recording
+  const beginLocalRecording = useCallback(
+    async (sessionId: string, title: string, presetId: QualityPresetId) => {
+      if (recordingStateRef.current === 'recording') return;
+      if (!audioBusRef.current) {
+        audioBusRef.current = new StudioAudioBus();
+        audioBusRef.current.attachMicrophone(primaryRawStreamRef.current);
+      }
+
+      const newSession: StudioSession = {
+        id: sessionId,
+        title,
+        hostPeerId:
+          roleRef.current === 'host'
+            ? localPeerId
+            : peers.find((p) => p.role === 'host')?.peerId || localPeerId,
+        hostName:
+          roleRef.current === 'host'
+            ? displayNameRef.current
+            : peers.find((p) => p.role === 'host')?.displayName || displayNameRef.current,
+        createdAt: Date.now(),
+        qualityPreset: presetId,
+        durationUs: 0,
+        participants: [
+          { peerId: localPeerId, displayName: displayNameRef.current, role: roleRef.current },
+          ...peers.map((p) => ({ peerId: p.peerId, displayName: p.displayName, role: p.role })),
+        ],
+      };
+
+      await saveSession(newSession);
+      setActiveSession(newSession);
+      activeSessionRef.current = newSession;
+      setMarkers([]);
+      setLocalChunksSaved(0);
+      setLocalBytesSaved(0);
+      setElapsedUs(0);
+      recStartPerfRef.current = performance.now();
+      setRecordingState('recording');
+
+      // Respect user's Apply-Video-Effects-to-ISO preference
+      const camEffectCfg = useEffectsStore.getState().getVideoSettings('local-cam-1');
+      const primaryCam = localSourcesRef.current.find((s) => s.sourceId === 'local-cam-1');
+      const isoCameraStream = camEffectCfg.applyToIso
+        ? primaryCam?.stream || primaryRawStreamRef.current
+        : primaryRawStreamRef.current;
+      const firstScreen = localSourcesRef.current.find((s) => s.kind === 'screen')?.stream || null;
+
+      const recorder = new DualTrackLocalRecorder({
+        sessionId,
+        peerId: localPeerId,
+        peerName: displayNameRef.current || 'Participant',
+        qualityPreset: presetId,
+        cameraStream: isoCameraStream,
+        screenStream: firstScreen,
+        programStream: roleRef.current === 'host' ? compositorRef.current?.getStream() || null : null,
+        recordProgramMaster: roleRef.current === 'host' && useRtmpStore.getState().recordProgramMaster,
+        audioBus: audioBusRef.current,
+        onChunkSaved: (chunk: StoredChunk) => {
+          setLocalChunksSaved((c) => c + 1);
+          setLocalBytesSaved((b) => b + chunk.byteLength);
+          if (meshRef.current && roleRef.current === 'guest') {
+            meshRef.current.enqueueChunkForHostSync(chunk);
+          }
+        },
+      });
+
+      recorderRef.current = recorder;
+      recorder.start();
+
+      meshRef.current?.broadcastCommand({
+        type: 'peer:state',
+        peerId: localPeerId,
+        micMuted,
+        cameraOff,
+        recording: true,
+      });
+
+      logCommand('local', `rec:start session=${sessionId.slice(0, 8)} preset=${presetId}`);
+      notify('Local 48kHz WAV + HD ISO recording started.');
+    },
+    [cameraOff, localPeerId, logCommand, micMuted, notify, peers]
+  );
+
+  const finalizeLocalRecording = useCallback(async () => {
+    if (!recorderRef.current) {
+      setRecordingState('idle');
+      return;
+    }
+    const durationUs = await recorderRef.current.stop();
+    recorderRef.current = null;
+    setRecordingState('idle');
+    setElapsedUs(durationUs);
+
+    if (activeSessionRef.current) {
+      const updated: StudioSession = {
+        ...activeSessionRef.current,
+        endedAt: Date.now(),
+        durationUs,
+      };
+      await saveSession(updated);
+      setActiveSession(updated);
+    }
+
+    meshRef.current?.broadcastCommand({
+      type: 'peer:state',
+      peerId: localPeerId,
+      micMuted,
+      cameraOff,
+      recording: false,
+    });
+
+    setVaultRefreshToken((t) => t + 1);
+    logCommand('local', `rec:stop durationUs=${durationUs}`);
+    notify('Recording saved cleanly to Local Vault.');
+  }, [cameraOff, localPeerId, logCommand, micMuted, notify]);
+
+  // Initialize Core Engines once (AudioBus, ProgramCompositor, P2PStudioMesh, RoomSignalingService, RtmpBridgeClient)
+  useEffect(() => {
+    const bus = new StudioAudioBus();
+    audioBusRef.current = bus;
+
+    const compositor = new ProgramCompositor(1280, 720);
+    compositorRef.current = compositor;
+
+    const mesh = new HybridTransportCoordinator(
+      localPeerId,
+      displayName,
+      role,
+      roomTitle,
+      runtime,
+      bus,
+      {
+        onPeersChanged: (nextPeers) => setPeers(nextPeers),
+        onTransportNegotiated: (peerName, res) => {
+          logCommand('local', `transport:negotiated peer=${peerName} proto=${res.protocol}`);
+        },
+        onCommandReceived: (_fromPeerId, cmd: StudioCommand) => {
+          logCommand('in', cmd.type);
+          if (cmd.type === 'rec:countdown') {
+            setRecordingState('countdown');
+            setCountdownSeconds(cmd.seconds);
+          } else if (cmd.type === 'rec:start') {
+            setCountdownSeconds(0);
+            void beginLocalRecording(cmd.sessionId, cmd.sessionTitle, cmd.qualityPreset);
+          } else if (cmd.type === 'rec:stop') {
+            void finalizeLocalRecording();
+          } else if (cmd.type === 'marker:add') {
+            setMarkers((prev) => {
+              if (prev.some((m) => m.id === cmd.marker.id)) return prev;
+              return [...prev, cmd.marker].sort((a, b) => a.offsetUs - b.offsetUs);
+            });
+            void saveMarker(cmd.marker);
+            notify(`${cmd.marker.authorName} dropped marker: ${cmd.marker.label}`);
+          } else if (cmd.type === 'chat:send') {
+            setChatMessages((prev) => {
+              if (prev.some((m) => m.id === cmd.message.id)) return prev;
+              return [...prev, cmd.message];
+            });
+          } else if (cmd.type === 'pad:trigger') {
+            notify(`${cmd.senderName} played pad: ${cmd.label}`);
+          }
+        },
+        onChunkReceivedByHost: (chunk: StoredChunk) => {
+          setVaultRefreshToken((t) => t + 1);
+          if (activeSessionRef.current && activeSessionRef.current.id === chunk.sessionId) {
+            return;
+          }
+          void saveSession({
+            id: chunk.sessionId,
+            title: roomTitle || 'Synced P2P Session',
+            hostPeerId: localPeerId,
+            hostName: displayNameRef.current,
+            createdAt: Date.now(),
+            qualityPreset,
+            durationUs: chunk.offsetUs + chunk.durationUs,
+            participants: [{ peerId: chunk.peerId, displayName: chunk.peerName, role: 'guest' }],
+          });
+        },
+        onLanSignalSend: (targetPeerId, payload) => {
+          signalRef.current?.sendSignal(
+            targetPeerId,
+            displayNameRef.current,
+            roleRef.current,
+            payload
+          );
+        },
+      }
+    );
+    mesh.setProgramReturnStream(compositor.getStream());
+    meshRef.current = mesh;
+
+    const signaling = new RoomSignalingService(localPeerId, {
+      onPeersUpdated: (list) => setLanPeers(list),
+      onBeaconStateChange: (connected) => setLanBeaconConnected(connected),
+      onSignalReceived: (sig) => {
+        void mesh.handleLanSignal(sig.fromPeerId, sig.displayName, sig.role, sig.payload);
+      },
+      onKnockReceived: (knock) => {
+        setKnocks((prev) =>
+          prev.some((k) => k.peerId === knock.peerId) ? prev : [...prev, knock]
+        );
+        notify(`${knock.displayName} is knocking to join Studio.`);
+      },
+      onPeerAutoAdmitted: (info) => {
+        notify(`${info.displayName} auto-admitted over LAN (${info.sourceSummary}).`);
+      },
+      onRoomWaiting: (info) => {
+        setKnockStatus('waiting');
+        setHostNameHint(info.hostName);
+        setRoomTitle(info.roomTitle);
+        setKnockMessage(null);
+      },
+      onRoomAdmitted: (info) => {
+        setKnockStatus('ready');
+        setKnockMessage(null);
+        setRoomTitle(info.roomTitle);
+        setRole('guest');
+        mesh.updateIdentity(displayNameRef.current || 'Guest', 'guest', info.roomTitle);
+        mesh.syncLocalSources(localSourcesRef.current);
+        void mesh.connectPeerHybrid(
+          info.hostPeerId,
+          info.hostName,
+          'host',
+          'invite-link',
+          {
+            runtimeMode: info.hostRuntimeMode,
+            supportedProtocols: info.hostSupportedProtocols,
+            irohTicket: info.hostIrohTicket,
+          },
+          info.roomCode
+        );
+        setView('studio');
+        notify(`Admitted to ${info.hostName}'s Studio.`);
+      },
+      onRoomDeclined: (info) => {
+        setKnockStatus('declined');
+        setKnockMessage(info.reason);
+      },
+      onRoomError: (info) => {
+        setKnockStatus('error');
+        setKnockMessage(info.message);
+      },
+    });
+    signalRef.current = signaling;
+    signaling.start();
+
+    const rtmp = new RtmpBridgeClient({
+      onStatusChange: (live, text) => setRtmpLiveState(live, text),
+      onFfmpegAvailability: (avail) => setFfmpegAvailable(avail),
+      onTargetError: (_id, msg) => notify(msg),
+    });
+    rtmpClientRef.current = rtmp;
+    void rtmp.probeBridge();
+
+    return () => {
+      rtmp.stop();
+      signaling.dispose();
+      mesh.dispose();
+      compositor.dispose();
+      bus.dispose();
+      for (const pipe of videoPipelinesRef.current.values()) {
+        pipe.dispose();
+      }
+      videoPipelinesRef.current.clear();
+      for (const src of localSourcesRef.current) {
+        src.rawStream?.getTracks().forEach((t) => t.stop());
+        src.stream.getTracks().forEach((t) => t.stop());
+      }
+    };
+  }, []);
+
+  // Keep identity, LAN announcement, and Host room registration synced
+  useEffect(() => {
+    const safeName = displayName || 'Studio User';
+    const safeRoom = roomTitle || 'Fieldcast Studio';
+    meshRef.current?.updateIdentity(safeName, role, safeRoom);
+
+    const publishPresence = (irohTicket?: string) => {
+      const profile = {
+        runtimeMode: runtime.mode,
+        supportedProtocols: runtime.supportedProtocols,
+        irohTicket,
+      };
+      if (role === 'host') {
+        if (compositorRef.current) {
+          meshRef.current?.setProgramReturnStream(compositorRef.current.getStream());
+        }
+        signalRef.current?.registerRoom(roomCode, safeName, safeRoom, profile);
+      }
+      signalRef.current?.announce({
+        displayName: safeName,
+        role,
+        roomCode,
+        roomTitle: safeRoom,
+        qualityPreset: QUALITY_PRESETS[qualityPreset].label,
+        ...profile,
+      });
+    };
+
+    if (role === 'host' && runtime.mode === 'tauri-native') {
+      void meshRef.current?.ensureNativeHostTicket(roomCode).then((ticket) => {
+        publishPresence(ticket || undefined);
+      });
+    } else {
+      publishPresence(meshRef.current?.irohLive.getLocalTicket() || undefined);
+    }
+  }, [displayName, role, roomCode, roomTitle, qualityPreset, runtime]);
+
+  // Re-acquire primary camera/mic when qualityPreset or rawStudioAudio changes
+  useEffect(() => {
+    void acquireMedia();
+  }, [qualityPreset, rawStudioAudio]);
+
+  // 60fps Audio Meter + Exact Microsecond Recording Clock Loop
+  useEffect(() => {
+    let rafId = 0;
+    const tick = () => {
+      if (audioBusRef.current) {
+        setAudioLevelDb(audioBusRef.current.getAudioLevelDb());
+      }
+      if (recordingStateRef.current === 'recording') {
+        setElapsedUs(Math.max(0, Math.round((performance.now() - recStartPerfRef.current) * 1000)));
+      }
+      rafId = requestAnimationFrame(tick);
+    };
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, []);
+
+  const handleToggleMic = () => {
+    const next = !micMuted;
+    setMicMuted(next);
+    primaryRawStreamRef.current?.getAudioTracks().forEach((t) => {
+      t.enabled = !next;
+    });
+    audioBusRef.current?.setMicMuted(next);
+    meshRef.current?.broadcastCommand({
+      type: 'peer:state',
+      peerId: localPeerId,
+      micMuted: next,
+      cameraOff,
+      recording: recordingState === 'recording',
+    });
+  };
+
+  const handleToggleCamera = () => {
+    const next = !cameraOff;
+    setCameraOff(next);
+    primaryRawStreamRef.current?.getVideoTracks().forEach((t) => {
+      t.enabled = !next;
+    });
+    meshRef.current?.broadcastCommand({
+      type: 'peer:state',
+      peerId: localPeerId,
+      micMuted,
+      cameraOff: next,
+      recording: recordingState === 'recording',
+    });
+  };
+
+  // Host admits or declines a knocking Guest
+  const handleAdmitKnock = (knock: KnockRequest) => {
+    signalRef.current?.admitGuest(knock.roomCode, knock.peerId);
+    setKnocks((prev) => prev.filter((k) => k.peerId !== knock.peerId));
+    notify(`Admitted ${knock.displayName} into Studio.`);
+  };
+
+  const handleDeclineKnock = (knock: KnockRequest) => {
+    signalRef.current?.declineGuest(knock.roomCode, knock.peerId, 'Host declined the join request.');
+    setKnocks((prev) => prev.filter((k) => k.peerId !== knock.peerId));
+    notify(`Declined ${knock.displayName}.`);
+  };
+
+  // Guest clicks "Request to Join Studio" on Invite-Link Lobby
+  const handleRequestJoinRoom = () => {
+    const cams = localSources.filter((s) => s.kind === 'camera').length;
+    const scrs = localSources.filter((s) => s.kind === 'screen').length;
+    const summary = `${cams} Camera${cams === 1 ? '' : 's'}${scrs > 0 ? ` + ${scrs} Screen${scrs === 1 ? '' : 's'}` : ''}`;
+    setKnockStatus('waiting');
+    setKnockMessage(null);
+    signalRef.current?.knockRoom(roomCode, displayName.trim() || 'Guest', summary, 'invite-link', {
+      runtimeMode: runtime.mode,
+      supportedProtocols: runtime.supportedProtocols,
+      irohTicket: meshRef.current?.irohLive.getLocalTicket() || undefined,
+    });
+  };
+
+  const handleStartRtmp = () => {
+    if (!compositorRef.current || !audioBusRef.current || !rtmpClientRef.current) return;
+    rtmpClientRef.current.start(
+      compositorRef.current.getStream(),
+      audioBusRef.current.getProgramMasterAudioTrack(),
+      rtmpTargets,
+      rtmpBitrateKbps
+    );
+  };
+
+  const handleStopRtmp = () => {
+    rtmpClientRef.current?.stop();
+    setRtmpLiveState(false, 'RTMP broadcast stopped.');
+  };
+
+  const handleStartRecording = () => {
+    if (recordingState !== 'idle') return;
+    const sessionId = `sess-${crypto.randomUUID().slice(0, 12)}`;
+    const title = roomTitle.trim() || 'Fieldcast Recording';
+    const startEpochMs = Date.now() + 3000;
+
+    setRecordingState('countdown');
+    setCountdownSeconds(3);
+    meshRef.current?.broadcastCommand({
+      type: 'rec:countdown',
+      sessionId,
+      sessionTitle: title,
+      qualityPreset,
+      startEpochMs,
+      seconds: 3,
+    });
+    logCommand('out', `rec:countdown session=${sessionId.slice(0, 8)} 3s`);
+
+    let remaining = 3;
+    const timer = setInterval(() => {
+      remaining -= 1;
+      if (remaining > 0) {
+        setCountdownSeconds(remaining);
+        meshRef.current?.broadcastCommand({
+          type: 'rec:countdown',
+          sessionId,
+          sessionTitle: title,
+          qualityPreset,
+          startEpochMs,
+          seconds: remaining,
+        });
+      } else {
+        clearInterval(timer);
+        setCountdownSeconds(0);
+        meshRef.current?.broadcastCommand({
+          type: 'rec:start',
+          sessionId,
+          sessionTitle: title,
+          qualityPreset,
+          startEpochMs: Date.now(),
+        });
+        logCommand('out', `rec:start session=${sessionId.slice(0, 8)}`);
+        void beginLocalRecording(sessionId, title, qualityPreset);
+      }
+    }, 1000);
+  };
+
+  const handleStopRecording = () => {
+    if (recordingState !== 'recording') return;
+    const durationUs = Math.max(0, Math.round((performance.now() - recStartPerfRef.current) * 1000));
+    if (activeSessionRef.current) {
+      meshRef.current?.broadcastCommand({
+        type: 'rec:stop',
+        sessionId: activeSessionRef.current.id,
+        durationUs,
+      });
+      logCommand('out', `rec:stop session=${activeSessionRef.current.id.slice(0, 8)}`);
+    }
+    void finalizeLocalRecording();
+  };
+
+  const handleDropMarker = useCallback(
+    (category: MarkerCategory, label: string) => {
+      const offsetUs =
+        recordingStateRef.current === 'recording'
+          ? Math.max(0, Math.round((performance.now() - recStartPerfRef.current) * 1000))
+          : elapsedUs;
+      const sessionId = activeSessionRef.current?.id || 'draft-session';
+      const marker: StudioMarker = {
+        id: `mk-${crypto.randomUUID().slice(0, 8)}`,
+        sessionId,
+        offsetUs,
+        authorPeerId: localPeerId,
+        authorName: displayName || 'Studio User',
+        category,
+        label,
+        createdAt: Date.now(),
+      };
+      setMarkers((prev) => [...prev, marker].sort((a, b) => a.offsetUs - b.offsetUs));
+      if (activeSessionRef.current) {
+        void saveMarker(marker);
+      }
+      meshRef.current?.broadcastCommand({ type: 'marker:add', marker });
+      logCommand('out', `marker:add ${category} "${label}"`);
+      notify(`Dropped ${category} marker.`);
+    },
+    [displayName, elapsedUs, localPeerId, logCommand, notify]
+  );
+
+  const handleTriggerPad = useCallback(
+    (pad: SoundPad) => {
+      audioBusRef.current?.triggerPad(pad);
+      setActivePadId(pad.id);
+      setTimeout(() => {
+        setActivePadId((cur) => (cur === pad.id ? null : cur));
+      }, Math.min(1800, Math.round(pad.durationSec * 1000)));
+
+      meshRef.current?.broadcastCommand({
+        type: 'pad:trigger',
+        padId: pad.id,
+        label: pad.label,
+        senderName: displayName || 'Studio User',
+      });
+      logCommand('out', `pad:trigger ${pad.id} (${pad.label})`);
+    },
+    [displayName, logCommand]
+  );
+
+  const handleUploadPadFile = async (padId: string, file: File) => {
+    try {
+      if (!audioBusRef.current) audioBusRef.current = new StudioAudioBus();
+      const buffer = await audioBusRef.current.decodeCustomAudio(file);
+      setSoundPads((prev) =>
+        prev.map((p) =>
+          p.id === padId
+            ? {
+                ...p,
+                label: file.name.replace(/\.[^.]+$/, '').slice(0, 22),
+                customBuffer: buffer,
+                customFileName: file.name,
+                durationSec: buffer.duration,
+              }
+            : p
+        )
+      );
+      notify(`Loaded custom audio pad: ${file.name}`);
+    } catch {
+      notify('Could not decode audio file. Use standard WAV, MP3, or OGG.');
+    }
+  };
+
+  const handleUpdatePadVolume = (padId: string, volume: number) => {
+    setSoundPads((prev) => prev.map((p) => (p.id === padId ? { ...p, volume } : p)));
+  };
+
+  const handleSendChat = (text: string) => {
+    const message: ChatMessage = {
+      id: `msg-${crypto.randomUUID().slice(0, 8)}`,
+      senderPeerId: localPeerId,
+      senderName: displayName || 'Studio User',
+      role,
+      text,
+      timestamp: Date.now(),
+    };
+    setChatMessages((prev) => [...prev, message]);
+    meshRef.current?.broadcastCommand({ type: 'chat:send', message });
+    logCommand('out', `chat:send (${text.slice(0, 28)})`);
+  };
+
+  // Studio keyboard shortcuts (`M` for quick marker, `1`-`6` for soundboard pads)
+  useEffect(() => {
+    if (view !== 'studio') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+
+      if (e.key.toLowerCase() === 'm') {
+        e.preventDefault();
+        handleDropMarker('Highlight', 'Hotkey Marker');
+      } else if (e.key >= '1' && e.key <= '6') {
+        const pad = soundPads.find((p) => p.hotkey === e.key);
+        if (pad) {
+          e.preventDefault();
+          handleTriggerPad(pad);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [view, handleDropMarker, handleTriggerPad, soundPads]);
+
+  const navItems: Array<{ id: Exclude<AppView, 'guest-knock'>; label: string }> = [
+    { id: 'greenroom', label: 'Green Room' },
+    { id: 'studio', label: 'Studio' },
+    { id: 'vault', label: 'Vault' },
+    { id: 'native', label: 'Native Stack' },
+  ];
+
+  return (
+    <div className="min-h-screen flex flex-col bg-[#F7F8FA] text-[#0F172A] dark:bg-[#0E1013] dark:text-[#F2F4F8]">
+      {/* Strict 3-Zone Top Bar Contract */}
+      <header className="h-[57px] border-b border-slate-200 dark:border-[#262B34] bg-white dark:bg-[#12151A] px-6 flex items-center justify-between gap-8 sticky top-0 z-30 shrink-0">
+        {/* Zone 1: Single-line Brand Wordmark */}
+        <button
+          type="button"
+          onClick={() => setView('greenroom')}
+          className="font-display text-lg font-bold tracking-tight text-slate-900 dark:text-[#F2F4F8] whitespace-nowrap shrink-0 cursor-pointer"
+        >
+          Fieldcast
+        </button>
+
+        {/* Zone 2: 4 Clean Single-Line Nav Links */}
+        <nav className="flex items-center gap-6 overflow-x-auto" aria-label="Primary navigation">
+          {navItems.map((item) => {
+            const active = view === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setView(item.id)}
+                className={`text-sm font-medium transition-colors whitespace-nowrap shrink-0 py-1 border-b-2 cursor-pointer ${
+                  active
+                    ? 'border-[#E11D48] text-slate-900 dark:text-[#F2F4F8]'
+                    : 'border-transparent text-slate-500 dark:text-[#8B95A5] hover:text-slate-900 dark:hover:text-[#F2F4F8]'
+                }`}
+              >
+                {item.label}
+              </button>
+            );
+          })}
+        </nav>
+
+        {/* Zone 3: Single Primary Action */}
+        <div className="shrink-0">
+          <button
+            type="button"
+            onClick={() => setConnectOpen(true)}
+            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-md bg-slate-900 dark:bg-[#F2F4F8] text-white dark:text-[#0E1013] hover:opacity-90 transition-opacity whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <UserPlus className="w-3.5 h-3.5" />
+            <span>Connect Peer</span>
+          </button>
+        </div>
+      </header>
+
+      {/* Main Active View */}
+      <main className="flex-1 min-h-0">
+        {view === 'guest-knock' && (
+          <GuestKnockScreen
+            roomCode={roomCode}
+            displayName={displayName}
+            onDisplayNameChange={setDisplayName}
+            localSources={localSources}
+            localAudioDb={audioLevelDb}
+            micMuted={micMuted}
+            cameraOff={cameraOff}
+            onToggleMic={handleToggleMic}
+            onToggleCamera={handleToggleCamera}
+            onAddScreenShare={() => void handleAddScreenShare()}
+            knockStatus={knockStatus}
+            knockMessage={knockMessage}
+            hostNameHint={hostNameHint}
+            onRequestJoin={handleRequestJoinRoom}
+            onCancelInvite={() => {
+              setRole('host');
+              setRoomCode(makeRoomCode());
+              setView('greenroom');
+              if (window.location.search.includes('join=')) {
+                window.history.replaceState({}, '', window.location.pathname);
+              }
+            }}
+          />
+        )}
+
+        {view === 'greenroom' && (
+          <GreenRoomView
+            displayName={displayName}
+            setDisplayName={setDisplayName}
+            roomTitle={roomTitle}
+            setRoomTitle={setRoomTitle}
+            roomCode={roomCode}
+            role={role}
+            setRole={setRole}
+            qualityPreset={qualityPreset}
+            setQualityPreset={setQualityPreset}
+            rawStudioAudio={rawStudioAudio}
+            setRawStudioAudio={setRawStudioAudio}
+            cameras={cameras}
+            microphones={microphones}
+            selectedCameraId={selectedCameraId}
+            selectedMicId={selectedMicId}
+            onSelectCamera={(id) => {
+              setSelectedCameraId(id);
+              void acquireMedia(id, selectedMicId);
+            }}
+            onSelectMic={(id) => {
+              setSelectedMicId(id);
+              void acquireMedia(selectedCameraId, id);
+            }}
+            localStream={primaryLocalCam?.stream || null}
+            localCameras={localSources.filter((s) => s.kind === 'camera')}
+            mediaError={mediaError}
+            micMuted={micMuted}
+            cameraOff={cameraOff}
+            onToggleMic={handleToggleMic}
+            onToggleCamera={handleToggleCamera}
+            onRetryDevices={() => void acquireMedia()}
+            onTestSpeakers={() => {
+              audioBusRef.current?.playCalibrationChime();
+              notify('Playing 440Hz / 880Hz headphone calibration chime.');
+            }}
+            audioLevelDb={audioLevelDb}
+            darkMode={darkMode}
+            onToggleTheme={() => setDarkMode((d) => !d)}
+            runtime={runtime}
+            lanPeersCount={lanPeers.length}
+            onEnterStudio={() => setView('studio')}
+          />
+        )}
+
+        {view === 'studio' && (
+          <StudioStageView
+            session={activeSession}
+            displayName={displayName}
+            roomTitle={roomTitle}
+            roomCode={roomCode}
+            role={role}
+            qualityPreset={qualityPreset}
+            localSources={localSources}
+            allSources={allSources}
+            availableCameras={cameras}
+            micMuted={micMuted}
+            cameraOff={cameraOff}
+            audioLevelDb={audioLevelDb}
+            peers={peers}
+            knocks={knocks}
+            onAdmitKnock={handleAdmitKnock}
+            onDeclineKnock={handleDeclineKnock}
+            recordingState={recordingState}
+            countdownSeconds={countdownSeconds}
+            elapsedUs={elapsedUs}
+            localChunksSaved={localChunksSaved}
+            localBytesSaved={localBytesSaved}
+            markers={markers}
+            chatMessages={chatMessages}
+            soundPads={soundPads}
+            activePadId={activePadId}
+            mixSoundboardIntoWav={mixSoundboardIntoWav}
+            onToggleMixSoundboard={(v) => {
+              setMixSoundboardIntoWav(v);
+              audioBusRef.current?.setMixSoundboardIntoRecording(v);
+            }}
+            onToggleMic={handleToggleMic}
+            onToggleCamera={handleToggleCamera}
+            onAddExtraCamera={(id, lbl) => void handleAddExtraCamera(id, lbl)}
+            onAddScreenShare={() => void handleAddScreenShare()}
+            onRemoveLocalSource={handleRemoveLocalSource}
+            onStartRecording={handleStartRecording}
+            onStopRecording={handleStopRecording}
+            onStartRtmp={handleStartRtmp}
+            onStopRtmp={handleStopRtmp}
+            onDropMarker={handleDropMarker}
+            onTriggerPad={handleTriggerPad}
+            onUploadPadFile={(padId, file) => void handleUploadPadFile(padId, file)}
+            onUpdatePadVolume={handleUpdatePadVolume}
+            onSendChat={handleSendChat}
+            onOpenConnectModal={() => setConnectOpen(true)}
+            onDisconnectPeer={(id) => {
+              meshRef.current?.disconnectPeer(id);
+              notify('Disconnected peer.');
+            }}
+            onOpenVault={() => setView('vault')}
+          />
+        )}
+
+        {view === 'vault' && (
+          <VaultView
+            onGoToStudio={() => setView('studio')}
+            onNotify={notify}
+            refreshToken={vaultRefreshToken}
+          />
+        )}
+
+        {view === 'native' && (
+          <NativeStackView runtime={runtime} commandLog={commandLog} onNotify={notify} />
+        )}
+      </main>
+
+      {/* 1-Click Invite Link, LAN Auto-Admit & Offline Ticket Modal */}
+      <ConnectPeerModal
+        open={connectOpen}
+        onClose={() => setConnectOpen(false)}
+        role={role}
+        roomCode={roomCode}
+        runtime={runtime}
+        lanBeaconConnected={lanBeaconConnected}
+        lanPeers={lanPeers}
+        onJoinLanPeer={async (peer) => {
+          if (!meshRef.current) return;
+          const negotiated = await meshRef.current.connectPeerHybrid(
+            peer.peerId,
+            peer.displayName,
+            peer.role,
+            'lan-zeroconf',
+            {
+              runtimeMode: peer.runtimeMode,
+              supportedProtocols: peer.supportedProtocols,
+              irohTicket: peer.irohTicket,
+            },
+            peer.roomCode
+          );
+          logCommand(
+            'out',
+            `lan:auto-admit peer=${peer.displayName} proto=${negotiated.protocol}`
+          );
+          setView('studio');
+        }}
+        onKnockRoomCode={(code) => {
+          setRoomCode(code);
+          setRole('guest');
+          setKnockStatus('ready');
+          setKnockMessage(null);
+          setView('guest-knock');
+        }}
+        onCreateOffer={async () => {
+          if (!meshRef.current) throw new Error('P2P mesh unavailable');
+          const res = await meshRef.current.createServerlessOffer();
+          logCommand('local', `ticket:offer generated (${res.ticket.length} chars)`);
+          return res;
+        }}
+        onAcceptOffer={async (ticket) => {
+          if (!meshRef.current) throw new Error('P2P mesh unavailable');
+          const res = await meshRef.current.acceptServerlessOffer(ticket);
+          logCommand('local', `ticket:answer generated for ${res.hostName}`);
+          setRoomTitle(res.roomTitle);
+          setView('studio');
+          return res;
+        }}
+        onCompleteAnswer={async (tempPeerId, answerTicket) => {
+          if (!meshRef.current) throw new Error('P2P mesh unavailable');
+          const res = await meshRef.current.completeServerlessHandshake(tempPeerId, answerTicket);
+          logCommand('local', `ticket:connected peer=${res.peerName}`);
+          setView('studio');
+          return res;
+        }}
+        onNotify={notify}
+      />
+
+      {/* Quiet Toast Feedback */}
+      {toast && (
+        <div
+          role="status"
+          className="fixed bottom-20 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-lg border border-slate-700 bg-[#14171C] text-[#F2F4F8] text-xs font-medium shadow-lg"
+        >
+          {toast}
+        </div>
+      )}
+    </div>
+  );
+}

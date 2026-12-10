@@ -1,0 +1,26 @@
+[package]
+name = "fieldcast"
+version = "0.1.0"
+description = "Fieldcast local-first P2P podcast & live broadcast studio"
+authors = ["Fieldcast Contributors"]
+license = "MIT"
+edition = "2021"
+rust-version = "1.77.2"
+
+[lib]
+name = "fieldcast_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = [] }
+
+[features]
+default = []
+# Future live Rust QUIC media feature gate:
+# Enable when wiring native iroh-live + iroh-blobs + mdns-sd capture pipelines.
+iroh-native = []
