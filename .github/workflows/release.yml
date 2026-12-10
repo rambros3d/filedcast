@@ -109,6 +109,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           tauriScript: npm run tauri
+          retryAttempts: 2
           tagName: ${{ needs.prepare-release.outputs.tag_name }}
           releaseName: 'Fieldcast ${{ needs.prepare-release.outputs.tag_name }}'
           releaseBody: 'Cross-platform desktop & Android installers for Fieldcast Studio.'
