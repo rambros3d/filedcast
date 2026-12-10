@@ -41,9 +41,9 @@ jobs:
   build-desktop:
     name: Desktop (${{ matrix.label }})
     needs: prepare-release
-    fail-fast: false
     runs-on: ${{ matrix.platform }}
     strategy:
+      fail-fast: false
       matrix:
         include:
           - label: Windows x64 (MSI + NSIS)
@@ -167,13 +167,16 @@ jobs:
           npx @tauri-apps/cli@2 android init --ci
 
       - name: Configure optional Android release keystore
-        if: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
+          if [ -z "$KEYSTORE_B64" ]; then
+            echo "No Android keystore secret configured; skipping."
+            exit 0
+          fi
           echo "$KEYSTORE_B64" | base64 --decode > src-tauri/gen/android/upload-keystore.jks
           cat <<EOF > src-tauri/gen/android/keystore.properties
           storeFile=upload-keystore.jks
