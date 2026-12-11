@@ -455,9 +455,11 @@ export default function App() {
         if (activeAudId && !micId) setSelectedMicId(activeAudId);
       } catch (err) {
         setMediaError(
-          err instanceof Error
-            ? err.message
-            : 'Camera/microphone permission was denied. Check browser site permissions and retry.'
+          err instanceof DOMException && err.name === 'NotAllowedError'
+            ? 'Permission denied: allow camera/microphone access for Fieldcast (system/browser settings), then retry.'
+            : err instanceof Error
+              ? err.message
+              : 'Camera/microphone permission was denied. Check browser site permissions and retry.'
         );
       }
     },

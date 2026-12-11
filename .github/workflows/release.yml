@@ -171,6 +171,25 @@ jobs:
           npx @tauri-apps/cli@2 icon src-tauri/icons/icon.png
           npx @tauri-apps/cli@2 android init --ci
 
+      - name: Declare camera/microphone permissions in Android manifest
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          path = pathlib.Path("src-tauri/gen/android/app/src/main/AndroidManifest.xml")
+          xml = path.read_text()
+          perms = [
+              '<uses-permission android:name="android.permission.CAMERA" />',
+              '<uses-permission android:name="android.permission.RECORD_AUDIO" />',
+              '<uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />',
+          ]
+          for perm in perms:
+              name = perm.split('"')[1]
+              if name not in xml:
+                  xml = xml.replace("<application", perm + "\n    <application", 1)
+          path.write_text(xml)
+          print(path.read_text())
+          PY
+
       - name: Build Android APK and AAB
         run: npx @tauri-apps/cli@2 android build --apk --aab
 

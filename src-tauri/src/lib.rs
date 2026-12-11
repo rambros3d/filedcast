@@ -3,6 +3,8 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use tauri::State;
 
+mod linux_media;
+
 #[derive(Default)]
 struct IrohBridgeState {
     active_rooms: Mutex<HashMap<String, String>>,
@@ -142,6 +144,40 @@ pub fn run() {
     }
 
     tauri::Builder::default()
+        // Grant camera/microphone capture to getUserMedia() calls from the app
+        // UI. Without a handler, Linux/WebKitGTK silently denies the
+        // permission-request signal and Android WebView denies capture,
+        // surfacing as NotAllowedError in the frontend. On Android the OS
+        // runtime-permission prompt still applies before access is granted
+        // (the AndroidManifest declares CAMERA/RECORD_AUDIO — see the
+        // release workflow, which injects them into the generated project).
+        .on_permission_request(|_webview, kind| match kind {
+            tauri::webview::PermissionKind::Microphone
+            | tauri::webview::PermissionKind::Camera => {
+                tauri::webview::PermissionResponse::Allow
+            }
+            _ => tauri::webview::PermissionResponse::Default,
+        })
+        .plugin(
+            tauri::plugin::Builder::<tauri::Wry, ()>::new("fieldcast-media-capture")
+                .on_webview_ready(|webview| {
+                    linux_media::enable_media_capture(&webview);
+                })
+                .build(),
+        )
+        .setup(|app| {
+            use tauri::Manager;
+            // Linux/WebKitGTK: enable-media-stream is off by default, so
+            // getUserMedia rejects with NotAllowedError before any
+            // permission request is emitted. Turn it on for the main webview.
+            match app.get_webview_window("main") {
+                Some(window) => {
+                    linux_media::enable_media_capture(window.as_ref());
+                }
+                None => {}
+            }
+            Ok(())
+        })
         .manage(IrohBridgeState::default())
         .invoke_handler(tauri::generate_handler![
             iroh_host_start,
