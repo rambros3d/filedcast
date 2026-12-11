@@ -35,7 +35,7 @@ pub fn enable_media_capture<R: tauri::Runtime>(webview: &tauri::Webview<R>) {
 /// IndexedDB recordings or localStorage preferences.
 #[cfg(target_os = "linux")]
 pub fn reset_media_permissions<R: tauri::Runtime>(webview: &tauri::Webview<R>) -> Result<bool, String> {
-    use webkit2gtk::{WebViewExt, WebsiteDataManagerExt, WebsiteDataTypes};
+    use webkit2gtk::{SettingsExt, WebViewExt, WebsiteDataManagerExtManual, WebsiteDataTypes};
 
     let cleared = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let cleared_inner = cleared.clone();

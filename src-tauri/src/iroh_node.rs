@@ -1,9 +1,9 @@
 //! Real pure-Rust `iroh` 1.0 QUIC endpoint for local-first & WAN P2P transport.
 //!
 //! Supports three explicit network postures:
-//! - `lan-only` (default): `Endpoint::empty_builder()` (relays disabled, no external DNS/pkarr).
+//! - `lan-only` (default): `Endpoint::builder(presets::Empty)` (relays disabled, no external DNS/pkarr).
 //! - `iroh-wan`: `Endpoint::builder(presets::N0)` (end-to-end encrypted n0 relay + hole-punching).
-//! - `custom-relay`: `Endpoint::empty_builder().relay_mode(RelayMode::Custom(...))`.
+//! - `custom-relay`: `Endpoint::builder(presets::Empty).relay_mode(RelayMode::Custom(...))`.
 //!
 //! Multiplexes Studio Control JSON, chunked live Media segments (WebM/Opus/VP8),
 //! and SHA-256 verified ISO chunks over independent QUIC unidirectional streams
@@ -232,14 +232,14 @@ impl IrohNodeManager {
                 .map_err(|e| format!("Failed to bind Iroh WAN endpoint: {e}"))?,
             "custom-relay" => {
                 let relay_url = parsed_custom_url.expect("validated above");
-                Endpoint::empty_builder()
+                Endpoint::builder(presets::Empty)
                     .relay_mode(RelayMode::Custom(RelayMap::from_iter([relay_url])))
                     .alpns(vec![STUDIO_ALPN.to_vec()])
                     .bind()
                     .await
                     .map_err(|e| format!("Failed to bind Iroh custom-relay endpoint: {e}"))?
             }
-            _ => Endpoint::empty_builder()
+            _ => Endpoint::builder(presets::Empty)
                 .alpns(vec![STUDIO_ALPN.to_vec()])
                 .bind()
                 .await
