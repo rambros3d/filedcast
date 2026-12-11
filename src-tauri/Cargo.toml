@@ -1,6 +1,6 @@
 [package]
 name = "fieldcast"
-version = "0.1.2"
+version = "0.1.3"
 description = "Fieldcast local-first P2P podcast & live broadcast studio"
 authors = ["Fieldcast Contributors"]
 license = "MIT"
