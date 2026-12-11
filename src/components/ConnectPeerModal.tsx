@@ -54,15 +54,20 @@ export const ConnectPeerModal: React.FC<ConnectPeerModalProps> = ({
 }) => {
   const hostSummary = getHostTransportSummary(runtime.mode);
   const staticNoRelay = isStaticHostWithoutRelay();
+  const isDesktop = runtime.mode === 'tauri-native';
   const [tab, setTab] = useState<ConnectTab>('invite');
   const [ticketRole, setTicketRole] = useState<'host' | 'guest'>(role);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   // 1-Click Invite Link QR
+  // In the desktop (Tauri) app the webview origin is tauri://localhost, which
+  // is meaningless to share — point guests at the public web deployment instead.
   const inviteUrl =
     typeof window !== 'undefined'
-      ? `${window.location.origin}${window.location.pathname}?join=${encodeURIComponent(roomCode)}`
+      ? isDesktop
+        ? `https://rambros3d.github.io/filedcast/?join=${encodeURIComponent(roomCode)}`
+        : `${window.location.origin}${window.location.pathname}?join=${encodeURIComponent(roomCode)}`
       : `?join=${roomCode}`;
   const [inviteQrUrl, setInviteQrUrl] = useState('');
   const [joinCodeInput, setJoinCodeInput] = useState('');
@@ -324,10 +329,21 @@ export const ConnectPeerModal: React.FC<ConnectPeerModalProps> = ({
 
           {staticNoRelay && (
             <div className="p-3 rounded-lg border border-amber-500/30 bg-amber-500/10 text-[11px] text-amber-800 dark:text-amber-200 leading-relaxed">
-              Static GitHub Pages hosting detected (no WebSocket signaling relay configured).
-              Use <strong>Offline Ticket Fallback</strong> for cross-device internet P2P with zero
-              servers, or set <code className="font-mono">VITE_SIGNALING_URL</code> for 1-click
-              remote knock links.
+              {isDesktop ? (
+                <>
+                  Desktop standalone mode: no signaling server is embedded in this app, so
+                  1-click invite links and LAN auto-admit need a relay server (run the
+                  Fieldcast bridge/server and configure <code className="font-mono">VITE_SIGNALING_URL</code>,
+                  or use the <strong>Offline Ticket</strong> tab below — zero servers required).
+                </>
+              ) : (
+                <>
+                  Static GitHub Pages hosting detected (no WebSocket signaling relay configured).
+                  Use <strong>Offline Ticket Fallback</strong> for cross-device internet P2P with zero
+                  servers, or set <code className="font-mono">VITE_SIGNALING_URL</code> for 1-click
+                  remote knock links.
+                </>
+              )}
             </div>
           )}
 
