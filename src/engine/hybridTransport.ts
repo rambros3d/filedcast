@@ -4,7 +4,9 @@ import {
   type TransportNegotiationResult,
 } from '../core/transportPolicy';
 import type {
+  IrohEndpointStatusSnapshot,
   MediaSourceItem,
+  NetworkPosture,
   PeerNode,
   PeerRole,
   RuntimeCapabilities,
@@ -20,12 +22,14 @@ import type { P2PMeshCallbacks } from './p2pMesh';
 export interface HybridCoordinatorCallbacks extends P2PMeshCallbacks {
   onTransportNegotiated?: (peerName: string, result: TransportNegotiationResult) => void;
   onIrohTicketReady?: (ticket: string) => void;
+  onIrohStatusChanged?: (status: IrohEndpointStatusSnapshot) => void;
 }
 
 /**
  * Dual-Stack Hybrid Transport Coordinator:
- * - Native Tauri 2 Host runs BOTH `IrohLiveTransportAdapter` (for Native Guests)
- *   and `WebRtcTransportAdapter` (auto-fallback for Browser Guests) simultaneously.
+ * - Native Tauri 2 Host runs BOTH `IrohLiveTransportAdapter` (pure-Rust QUIC
+ *   for Native Guests over LAN or WAN via encrypted Iroh relays) AND
+ *   `WebRtcTransportAdapter` (auto-fallback for zero-install Browser Guests) simultaneously.
  * - Browser Host runs `WebRtcTransportAdapter` for all guests cleanly.
  * - Merges connected peers from both adapters into one unified `PeerNode[]` list.
  */
@@ -63,7 +67,10 @@ export class HybridTransportCoordinator {
 
     this.irohLive = new IrohLiveTransportAdapter(localPeerId, localRole, {
       onPeersChanged: () => this.emitMergedPeers(),
+      onCommandReceived: (fromPeerId, cmd) => callbacks.onCommandReceived(fromPeerId, cmd),
+      onChunkReceivedByHost: (chunk) => callbacks.onChunkReceivedByHost(chunk),
       onTicketReady: (ticket) => callbacks.onIrohTicketReady?.(ticket),
+      onStatusChanged: (status) => callbacks.onIrohStatusChanged?.(status),
     });
   }
 
@@ -75,9 +82,40 @@ export class HybridTransportCoordinator {
     };
   }
 
+  public async configureIrohPosture(
+    posture: NetworkPosture,
+    customRelayUrl?: string
+  ): Promise<IrohEndpointStatusSnapshot | null> {
+    if (!this.irohLive.isAvailable()) return null;
+    return await this.irohLive.configureEndpoint(posture, customRelayUrl);
+  }
+
   public async ensureNativeHostTicket(roomCode: string): Promise<string | null> {
     if (!this.irohLive.isAvailable()) return null;
     return await this.irohLive.ensureHostSession(roomCode);
+  }
+
+  /**
+   * 1-Step direct Iroh QUIC dial using only the Host's EndpointTicket (no Answer round-trip).
+   */
+  public async connectIrohTicketDirect(
+    ticket: string,
+    remoteName: string,
+    remoteRole: PeerRole,
+    roomCode: string
+  ): Promise<void> {
+    const peerId = `iroh-${ticket.slice(-10)}`;
+    await this.irohLive.connectPeer(peerId, remoteName, remoteRole, 'iroh-quic', {
+      irohTicket: ticket,
+      roomCode,
+    });
+    this.callbacks.onTransportNegotiated?.(remoteName, {
+      protocol: 'iroh-live',
+      mediaEngine: 'Iroh QUIC multiplexed live stream (WebM/VP8+Opus)',
+      isoSyncEngine: 'Iroh QUIC SHA-256 verified chunk sync',
+      reason: 'Connected via 1-step Iroh EndpointTicket',
+      isFallback: false,
+    });
   }
 
   public updateIdentity(displayName: string, role: PeerRole, roomTitle: string): void {
@@ -102,7 +140,7 @@ export class HybridTransportCoordinator {
 
   /**
    * Connects to a peer by automatically negotiating the optimal transport protocol
-   * (`iroh-live` for Native↔Native, automatic `webrtc` fallback for any Browser participant).
+   * (`iroh-live` for Native<->Native, automatic `webrtc` fallback for any Browser participant).
    */
   public async connectPeerHybrid(
     peerId: string,
@@ -132,12 +170,11 @@ export class HybridTransportCoordinator {
         this.callbacks.onTransportNegotiated?.(displayName, negotiated);
         return negotiated;
       } catch {
-        // Resilient automatic fallback to WebRTC if native QUIC handshake fails
         const fallbackResult: TransportNegotiationResult = {
           protocol: 'webrtc',
           mediaEngine: 'WebRTC SRTP (Host-Star Program Return)',
           isoSyncEngine: 'WebRTC DataChannel (SHA-256 chunks)',
-          reason: 'Native iroh-live endpoint unavailable; auto-fallback to WebRTC succeeded',
+          reason: 'Native Iroh QUIC dial did not complete; auto-fallback to WebRTC succeeded',
           isFallback: true,
         };
         await this.webrtc.connectPeer(peerId, displayName, remoteRole, discoveryTransport);

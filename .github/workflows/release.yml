@@ -171,7 +171,7 @@ jobs:
           npx @tauri-apps/cli@2 icon src-tauri/icons/icon.png
           npx @tauri-apps/cli@2 android init --ci
 
-      - name: Declare camera/microphone permissions in Android manifest
+      - name: Declare camera, microphone & LAN permissions in Android manifest
         run: |
           python3 - <<'PY'
           import pathlib
@@ -181,6 +181,9 @@ jobs:
               '<uses-permission android:name="android.permission.CAMERA" />',
               '<uses-permission android:name="android.permission.RECORD_AUDIO" />',
               '<uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />',
+              '<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />',
+              '<uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />',
+              '<uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />',
           ]
           for perm in perms:
               name = perm.split('"')[1]

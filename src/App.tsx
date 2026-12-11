@@ -5,8 +5,13 @@ import {
   type ChatMessage,
   type KnockRequest,
   type LanAnnouncement,
+  type LanServerStatusSnapshot,
   type MarkerCategory,
+  type MdnsPeerInfo,
+  type MdnsStatusSnapshot,
+  type MediaPermissionState,
   type MediaSourceItem,
+  type NetworkPosture,
   type PeerNode,
   type PeerRole,
   type QualityPresetId,
@@ -24,10 +29,17 @@ import { HybridTransportCoordinator } from './engine/hybridTransport';
 import { ProgramCompositor } from './engine/programCompositor';
 import { RoomSignalingService } from './engine/roomSignaling';
 import { RtmpBridgeClient } from './engine/rtmpClient';
-import { getRuntimeCapabilities } from './engine/runtimeBridge';
+import {
+  fetchNativeCapabilities,
+  getRuntimeCapabilities,
+  invokeTauriCommand,
+  isTauriRuntime,
+  listenTauriEvent,
+} from './engine/runtimeBridge';
 import { VideoEffectPipeline } from './engine/videoEffects';
 import { useBroadcastStore } from './stores/useBroadcastStore';
 import { createDefaultVideoSettings, isVideoEffectActive, useEffectsStore } from './stores/useEffectsStore';
+import { useNetworkStore } from './stores/useNetworkStore';
 import { useRtmpStore } from './stores/useRtmpStore';
 import { ConnectPeerModal } from './components/ConnectPeerModal';
 import { GreenRoomView } from './components/GreenRoomView';
@@ -64,7 +76,27 @@ function getInviteRoomFromUrl(): string | null {
 
 export default function App() {
   const localPeerId = useMemo(() => makeLocalPeerId(), []);
-  const runtime = useMemo(() => getRuntimeCapabilities(), []);
+  const nativeCaps = useNetworkStore((s) => s.nativeCaps);
+  const networkPosture = useNetworkStore((s) => s.networkPosture);
+  const customIrohRelayUrl = useNetworkStore((s) => s.customIrohRelayUrl);
+  const customSignalingUrl = useNetworkStore((s) => s.customSignalingUrl);
+  const embeddedLanServerEnabled = useNetworkStore((s) => s.embeddedLanServerEnabled);
+  const embeddedLanPort = useNetworkStore((s) => s.embeddedLanPort);
+  const mdnsDiscoveryEnabled = useNetworkStore((s) => s.mdnsDiscoveryEnabled);
+  const lanServerStatus = useNetworkStore((s) => s.lanServerStatus);
+  const irohStatus = useNetworkStore((s) => s.irohStatus);
+  const setNativeCaps = useNetworkStore((s) => s.setNativeCaps);
+  const setLanServerStatus = useNetworkStore((s) => s.setLanServerStatus);
+  const setIrohStatus = useNetworkStore((s) => s.setIrohStatus);
+  const setMdnsStatus = useNetworkStore((s) => s.setMdnsStatus);
+  const setNetworkPosture = useNetworkStore((s) => s.setNetworkPosture);
+  const setEmbeddedLanServerEnabled = useNetworkStore((s) => s.setEmbeddedLanServerEnabled);
+  const setPostureError = useNetworkStore((s) => s.setPostureError);
+
+  const runtime = useMemo(
+    () => getRuntimeCapabilities(nativeCaps, networkPosture),
+    [nativeCaps, networkPosture]
+  );
   const initialInviteCode = useMemo(() => getInviteRoomFromUrl(), []);
 
   // Navigation & Theme
@@ -101,12 +133,15 @@ export default function App() {
   const [selectedMicId, setSelectedMicId] = useState('');
   const [localSources, setLocalSources] = useState<MediaSourceItem[]>([]);
   const [mediaError, setMediaError] = useState<string | null>(null);
+  const [mediaPermissionState, setMediaPermissionState] =
+    useState<MediaPermissionState>('idle-prompt');
   const [micMuted, setMicMuted] = useState(false);
   const [cameraOff, setCameraOff] = useState(false);
 
   // Live P2P & Discovery State
   const [lanBeaconConnected, setLanBeaconConnected] = useState(false);
   const [lanPeers, setLanPeers] = useState<LanAnnouncement[]>([]);
+  const [irohTicket, setIrohTicket] = useState<string | null>(null);
   const [peers, setPeers] = useState<PeerNode[]>([]);
 
   // Recording, Markers, Soundboard & Chat State
@@ -332,14 +367,17 @@ export default function App() {
     transitionMode,
   ]);
 
-  // Acquire primary local camera + mic and attach local VideoEffectPipeline
+  // Acquire primary local camera + mic with 3-tier constraint fallback cascade
+  // (48kHz raw -> video + relaxed audio for Android WebView -> relaxed audio-only)
   const acquireMedia = useCallback(
     async (camId = selectedCameraId, micId = selectedMicId) => {
       if (!navigator.mediaDevices?.getUserMedia) {
+        setMediaPermissionState('denied');
         setMediaError('Browser media capture API is unavailable in this context.');
         return;
       }
       setMediaError(null);
+      setMediaPermissionState('requesting');
       const preset = QUALITY_PRESETS[qualityPreset];
 
       const audioConstraints: MediaTrackConstraints = {
@@ -366,18 +404,41 @@ export default function App() {
         }
 
         let rawStream: MediaStream;
+        let usedAudioFallback = false;
+        let usedRelaxedAudio = false;
+
         try {
           rawStream = await navigator.mediaDevices.getUserMedia({
             audio: audioConstraints,
             video: videoConstraints,
           });
-        } catch {
-          rawStream = await navigator.mediaDevices.getUserMedia({
-            audio: audioConstraints,
-            video: false,
-          });
-          if (preset.videoEnabled) {
-            setMediaError('Camera unavailable — running in 48kHz audio-only studio mode.');
+        } catch (firstErr) {
+          // Do not fall through if the user/OS explicitly denied permission.
+          if (firstErr instanceof DOMException && firstErr.name === 'NotAllowedError') {
+            throw firstErr;
+          }
+
+          // Tier 2 (Android WebView & strict hardware drivers): keep video, relax audio constraints.
+          try {
+            rawStream = await navigator.mediaDevices.getUserMedia({
+              audio: true,
+              video: preset.videoEnabled
+                ? camId
+                  ? { deviceId: { ideal: camId } }
+                  : true
+                : false,
+            });
+            usedRelaxedAudio = true;
+          } catch (secondErr) {
+            if (secondErr instanceof DOMException && secondErr.name === 'NotAllowedError') {
+              throw secondErr;
+            }
+            // Tier 3: audio-only relaxed capture.
+            rawStream = await navigator.mediaDevices.getUserMedia({
+              audio: true,
+              video: false,
+            });
+            usedAudioFallback = true;
           }
         }
 
@@ -439,13 +500,31 @@ export default function App() {
           isLocal: true,
           deviceId: activeVidId,
           muted: micMuted,
-          cameraOff: cameraOff || !preset.videoEnabled,
+          cameraOff: cameraOff || !preset.videoEnabled || usedAudioFallback,
         };
 
         setLocalSources((prev) => {
           const extras = prev.filter((s) => s.sourceId !== 'local-cam-1');
           return [primarySource, ...extras];
         });
+
+        try {
+          localStorage.setItem('fc_media_granted', '1');
+        } catch {
+          // ignore storage restrictions
+        }
+
+        if (usedAudioFallback && preset.videoEnabled) {
+          setMediaPermissionState('fallback-audio');
+          setMediaError(
+            'Camera unavailable or busy — running in relaxed audio-only studio mode.'
+          );
+        } else {
+          setMediaPermissionState('granted');
+          if (usedRelaxedAudio) {
+            notify('Using OS-managed audio constraints for hardware compatibility.');
+          }
+        }
 
         const devices = await navigator.mediaDevices.enumerateDevices();
         setCameras(devices.filter((d) => d.kind === 'videoinput'));
@@ -454,8 +533,17 @@ export default function App() {
         if (activeVidId && !camId) setSelectedCameraId(activeVidId);
         if (activeAudId && !micId) setSelectedMicId(activeAudId);
       } catch (err) {
+        const denied = err instanceof DOMException && err.name === 'NotAllowedError';
+        setMediaPermissionState('denied');
+        if (denied) {
+          try {
+            localStorage.removeItem('fc_media_granted');
+          } catch {
+            // ignore
+          }
+        }
         setMediaError(
-          err instanceof DOMException && err.name === 'NotAllowedError'
+          denied
             ? 'Permission denied: allow camera/microphone access for Fieldcast (system/browser settings), then retry.'
             : err instanceof Error
               ? err.message
@@ -463,8 +551,30 @@ export default function App() {
         );
       }
     },
-    [qualityPreset, rawStudioAudio, selectedCameraId, selectedMicId, micMuted, cameraOff, localPeerId, setAutoLightLift]
+    [
+      qualityPreset,
+      rawStudioAudio,
+      selectedCameraId,
+      selectedMicId,
+      micMuted,
+      cameraOff,
+      localPeerId,
+      setAutoLightLift,
+      notify,
+    ]
   );
+
+  const handleResetMediaPermissions = useCallback(async () => {
+    try {
+      const reset = await invokeTauriCommand<boolean>('reset_media_permissions');
+      if (reset) {
+        notify('Cleared cached WebKitGTK media permission state. Retrying device access...');
+      }
+    } catch {
+      // ignore if unavailable
+    }
+    await acquireMedia();
+  }, [acquireMedia, notify]);
 
   // Add an additional local camera (Camera 2, overhead cam, etc.) with its own on-device VideoEffectPipeline
   const handleAddExtraCamera = useCallback(
@@ -707,6 +817,12 @@ export default function App() {
         onTransportNegotiated: (peerName, res) => {
           logCommand('local', `transport:negotiated peer=${peerName} proto=${res.protocol}`);
         },
+        onIrohTicketReady: (ticket) => {
+          setIrohTicket(ticket);
+        },
+        onIrohStatusChanged: (status) => {
+          setIrohStatus(status);
+        },
         onCommandReceived: (_fromPeerId, cmd: StudioCommand) => {
           logCommand('in', cmd.type);
           if (cmd.type === 'rec:countdown') {
@@ -819,7 +935,7 @@ export default function App() {
       },
     });
     signalRef.current = signaling;
-    signaling.start();
+    signaling.start(useNetworkStore.getState().customSignalingUrl || null);
 
     const rtmp = new RtmpBridgeClient({
       onStatusChange: (live, text) => setRtmpLiveState(live, text),
@@ -873,6 +989,7 @@ export default function App() {
 
     if (role === 'host' && runtime.mode === 'tauri-native') {
       void meshRef.current?.ensureNativeHostTicket(roomCode).then((ticket) => {
+        if (ticket) setIrohTicket(ticket);
         publishPresence(ticket || undefined);
       });
     } else {
@@ -880,10 +997,249 @@ export default function App() {
     }
   }, [displayName, role, roomCode, roomTitle, qualityPreset, runtime]);
 
-  // Re-acquire primary camera/mic when qualityPreset or rawStudioAudio changes
+  // Native Tauri 2 bootstrap: hydrate real capabilities, configure Iroh posture,
+  // auto-start embedded Rust LAN server, and listen for native mDNS-SD peers.
   useEffect(() => {
-    void acquireMedia();
+    if (!isTauriRuntime()) return;
+    let cancelled = false;
+    let unlistenMdns: (() => void) | null = null;
+
+    const bootNative = async () => {
+      const store = useNetworkStore.getState();
+
+      // 1. Configure pure-Rust Iroh endpoint to saved posture (default: lan-only)
+      try {
+        const irohSt = await meshRef.current?.configureIrohPosture(
+          store.networkPosture,
+          store.customIrohRelayUrl || undefined
+        );
+        if (!cancelled && irohSt) {
+          setIrohStatus(irohSt);
+          if (irohSt.ticket) setIrohTicket(irohSt.ticket);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setPostureError(
+            err instanceof Error ? err.message : 'Could not initialize Iroh QUIC endpoint.'
+          );
+        }
+      }
+
+      // 2. Auto-start embedded Rust LAN HTTP + WebSocket server if enabled
+      if (store.embeddedLanServerEnabled) {
+        try {
+          const lanSt = await invokeTauriCommand<LanServerStatusSnapshot>('lan_server_start', {
+            port: store.embeddedLanPort,
+          });
+          if (!cancelled && lanSt) {
+            setLanServerStatus(lanSt);
+            if (!store.customSignalingUrl && lanSt.localWsUrl) {
+              signalRef.current?.setRelayUrl(lanSt.localWsUrl);
+            }
+          }
+        } catch {
+          // non-fatal if port unavailable
+        }
+      }
+
+      // 3. Subscribe to OS mDNS-SD peer discovery events
+      unlistenMdns = await listenTauriEvent<MdnsPeerInfo[]>('mdns:peers', (discovered) => {
+        if (!cancelled && Array.isArray(discovered)) {
+          signalRef.current?.mergeMdnsPeers(discovered);
+        }
+      });
+
+      try {
+        const existingPeers = await invokeTauriCommand<MdnsPeerInfo[]>('mdns_get_peers');
+        if (!cancelled && Array.isArray(existingPeers) && existingPeers.length > 0) {
+          signalRef.current?.mergeMdnsPeers(existingPeers);
+        }
+      } catch {
+        // ignore
+      }
+
+      // 4. Hydrate complete truthful capability snapshot from Rust
+      const caps = await fetchNativeCapabilities();
+      if (!cancelled && caps) {
+        setNativeCaps(caps);
+      }
+    };
+
+    void bootNative();
+
+    return () => {
+      cancelled = true;
+      unlistenMdns?.();
+    };
+  }, [setIrohStatus, setLanServerStatus, setNativeCaps, setPostureError]);
+
+  // Keep native mDNS-SD advertisement synced with room identity & embedded LAN server port
+  useEffect(() => {
+    if (!isTauriRuntime() || !mdnsDiscoveryEnabled) return;
+    let cancelled = false;
+    void invokeTauriCommand<MdnsStatusSnapshot>('mdns_start', {
+      peerId: localPeerId,
+      displayName: displayName || 'Fieldcast Node',
+      roomCode,
+      role,
+      studioTitle: roomTitle || 'Fieldcast Studio',
+      lanPort: lanServerStatus?.running ? lanServerStatus.port : 0,
+      irohEndpointId: irohStatus?.endpointId || null,
+    })
+      .then((st) => {
+        if (!cancelled && st) setMdnsStatus(st);
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    mdnsDiscoveryEnabled,
+    localPeerId,
+    displayName,
+    roomCode,
+    role,
+    roomTitle,
+    lanServerStatus?.running,
+    lanServerStatus?.port,
+    irohStatus?.endpointId,
+    setMdnsStatus,
+  ]);
+
+  // Auto-acquire media on mount ONLY if permission is already known to be granted;
+  // otherwise keep the explicit user-gesture button visible for WebKitGTK / Android WebView.
+  useEffect(() => {
+    let cancelled = false;
+    const checkAndAutoAcquire = async () => {
+      let alreadyGranted = false;
+      try {
+        if (navigator.permissions?.query) {
+          const micPerm = await navigator.permissions.query({
+            name: 'microphone' as PermissionName,
+          });
+          if (micPerm.state === 'granted') {
+            alreadyGranted = true;
+          }
+        }
+      } catch {
+        // Safari/WebKitGTK may not support permissions.query for microphone
+      }
+      if (!alreadyGranted) {
+        try {
+          alreadyGranted = localStorage.getItem('fc_media_granted') === '1';
+        } catch {
+          alreadyGranted = false;
+        }
+      }
+      if (!cancelled && alreadyGranted) {
+        await acquireMedia();
+      }
+    };
+    void checkAndAutoAcquire();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Re-acquire primary camera/mic when qualityPreset or rawStudioAudio changes (once granted)
+  useEffect(() => {
+    if (mediaPermissionState === 'granted' || mediaPermissionState === 'fallback-audio') {
+      void acquireMedia();
+    }
   }, [qualityPreset, rawStudioAudio]);
+
+  const handleApplyNetworkPosture = useCallback(
+    async (posture: NetworkPosture, customRelay?: string) => {
+      setPostureError(null);
+      setNetworkPosture(posture);
+      if (!isTauriRuntime() || !meshRef.current) return;
+      const status = await meshRef.current.configureIrohPosture(posture, customRelay);
+      if (status) {
+        setIrohStatus(status);
+        if (status.ticket) setIrohTicket(status.ticket);
+      }
+      if (roleRef.current === 'host') {
+        const freshTicket = await meshRef.current.ensureNativeHostTicket(roomCode);
+        if (freshTicket) setIrohTicket(freshTicket);
+      }
+      const caps = await fetchNativeCapabilities();
+      if (caps) setNativeCaps(caps);
+      notify(
+        posture === 'iroh-wan'
+          ? 'Iroh WAN relay enabled. Your 1-step ticket now works across any network.'
+          : posture === 'custom-relay'
+            ? 'Iroh configured to use your custom self-hosted relay.'
+            : 'Strict LAN-Only posture active (zero external relays).'
+      );
+    },
+    [roomCode, notify, setIrohStatus, setNativeCaps, setNetworkPosture, setPostureError]
+  );
+
+  const handleToggleEmbeddedLanServer = useCallback(
+    async (enabled: boolean, port: number) => {
+      if (!isTauriRuntime()) return;
+      setEmbeddedLanServerEnabled(enabled);
+      const status = enabled
+        ? await invokeTauriCommand<LanServerStatusSnapshot>('lan_server_start', { port })
+        : await invokeTauriCommand<LanServerStatusSnapshot>('lan_server_stop');
+      if (status) {
+        setLanServerStatus(status);
+        if (status.running && !useNetworkStore.getState().customSignalingUrl) {
+          signalRef.current?.setRelayUrl(status.localWsUrl);
+        } else if (!status.running && !useNetworkStore.getState().customSignalingUrl) {
+          signalRef.current?.setRelayUrl(null);
+        }
+        notify(
+          status.running
+            ? `Embedded LAN Server listening on ${status.httpUrl}`
+            : 'Embedded LAN Server stopped.'
+        );
+      }
+      const caps = await fetchNativeCapabilities();
+      if (caps) setNativeCaps(caps);
+    },
+    [notify, setEmbeddedLanServerEnabled, setLanServerStatus, setNativeCaps]
+  );
+
+  const handleApplySignalingUrl = useCallback(
+    (url: string) => {
+      const trimmed = url.trim();
+      if (trimmed) {
+        signalRef.current?.setRelayUrl(trimmed);
+      } else if (lanServerStatus?.running && lanServerStatus.localWsUrl) {
+        signalRef.current?.setRelayUrl(lanServerStatus.localWsUrl);
+      } else {
+        signalRef.current?.setRelayUrl(null);
+      }
+    },
+    [lanServerStatus?.running, lanServerStatus?.localWsUrl]
+  );
+
+  const handleConnectIrohTicket = useCallback(
+    async (ticket: string) => {
+      if (!meshRef.current) throw new Error('Transport coordinator unavailable.');
+      setRole('guest');
+      meshRef.current.updateIdentity(displayNameRef.current || 'Guest', 'guest', roomTitle);
+      await meshRef.current.connectIrohTicketDirect(ticket, 'Iroh Studio Host', 'host', roomCode);
+      logCommand('out', 'iroh:dial 1-step EndpointTicket connected');
+      setView('studio');
+      notify('Connected directly over encrypted Iroh QUIC.');
+    },
+    [logCommand, notify, roomCode, roomTitle]
+  );
+
+  const handleRefreshIrohTicket = useCallback(async () => {
+    if (!meshRef.current) return null;
+    const fresh = await meshRef.current.ensureNativeHostTicket(roomCode);
+    if (fresh) {
+      setIrohTicket(fresh);
+      notify('Refreshed 1-step Iroh EndpointTicket.');
+    }
+    const caps = await fetchNativeCapabilities();
+    if (caps) setNativeCaps(caps);
+    return fresh;
+  }, [notify, roomCode, setNativeCaps]);
 
   // 250ms Recording Clock (only active while recording — 0 idle wakeups)
   useEffect(() => {
@@ -1213,6 +1569,11 @@ export default function App() {
             knockStatus={knockStatus}
             knockMessage={knockMessage}
             hostNameHint={hostNameHint}
+            mediaPermissionState={mediaPermissionState}
+            mediaError={mediaError}
+            canResetMediaPermissions={Boolean(nativeCaps?.canResetMediaPermissions)}
+            onEnableMedia={() => void acquireMedia()}
+            onResetMediaPermissions={() => void handleResetMediaPermissions()}
             onRequestJoin={handleRequestJoinRoom}
             onCancelInvite={() => {
               setRole('host');
@@ -1253,11 +1614,15 @@ export default function App() {
             localStream={primaryLocalCam?.stream || null}
             localCameras={localSources.filter((s) => s.kind === 'camera')}
             mediaError={mediaError}
+            mediaPermissionState={mediaPermissionState}
+            canResetMediaPermissions={Boolean(nativeCaps?.canResetMediaPermissions)}
             micMuted={micMuted}
             cameraOff={cameraOff}
             onToggleMic={handleToggleMic}
             onToggleCamera={handleToggleCamera}
+            onEnableMedia={() => void acquireMedia()}
             onRetryDevices={() => void acquireMedia()}
+            onResetMediaPermissions={() => void handleResetMediaPermissions()}
             onTestSpeakers={() => {
               audioBusRef.current?.playCalibrationChime();
               notify('Playing 440Hz / 880Hz headphone calibration chime.');
@@ -1348,8 +1713,32 @@ export default function App() {
         runtime={runtime}
         lanBeaconConnected={lanBeaconConnected}
         lanPeers={lanPeers}
+        irohTicket={irohTicket}
         onJoinLanPeer={async (peer) => {
           if (!meshRef.current) return;
+          // If this peer was discovered via OS mDNS and advertises an embedded LAN WS server,
+          // point our signaling client at their LAN server and auto-admit over LAN.
+          if (peer.source === 'mdns-native' && peer.lanWsUrl) {
+            signalRef.current?.setRelayUrl(peer.lanWsUrl);
+            setRoomCode(peer.roomCode);
+            setRole('guest');
+            setTimeout(() => {
+              signalRef.current?.knockRoom(
+                peer.roomCode,
+                displayNameRef.current || 'LAN Guest',
+                `${localSourcesRef.current.filter((s) => s.kind === 'camera').length} Camera`,
+                'lan',
+                {
+                  runtimeMode: runtime.mode,
+                  supportedProtocols: runtime.supportedProtocols,
+                  irohTicket: meshRef.current?.irohLive.getLocalTicket() || undefined,
+                }
+              );
+            }, 350);
+            logCommand('out', `mdns:join peer=${peer.displayName} ws=${peer.lanWsUrl}`);
+            return;
+          }
+
           const negotiated = await meshRef.current.connectPeerHybrid(
             peer.peerId,
             peer.displayName,
@@ -1396,6 +1785,11 @@ export default function App() {
           setView('studio');
           return res;
         }}
+        onConnectIrohTicket={handleConnectIrohTicket}
+        onRefreshIrohTicket={handleRefreshIrohTicket}
+        onApplyNetworkPosture={handleApplyNetworkPosture}
+        onToggleEmbeddedLanServer={handleToggleEmbeddedLanServer}
+        onApplySignalingUrl={handleApplySignalingUrl}
         onNotify={notify}
       />
 

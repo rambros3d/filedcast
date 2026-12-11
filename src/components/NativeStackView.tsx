@@ -8,6 +8,7 @@ import {
   type NodeTransportProfile,
 } from '../core/transportPolicy';
 import type { RuntimeCapabilities, RuntimeMode } from '../core/types';
+import { useNetworkStore } from '../stores/useNetworkStore';
 
 interface NativeStackViewProps {
   runtime: RuntimeCapabilities;
@@ -19,21 +20,25 @@ const TAURI_CARGO_SNIPPET = `[dependencies]
 tauri = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio = { version = "1", features = ["full"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util"] }
+axum = { version = "0.8", features = ["ws"] }   # Embedded LAN HTTP + /ws/lan-beacon server
+local-ip-address = "0.6"                         # LAN interface IP detection
+mdns-sd = "0.13"                                 # OS ZeroConf (_fieldcast._tcp.local.)
+iroh = "1"                                       # Direct Ed25519 QUIC P2P + encrypted relay WAN
+iroh-tickets = "1"                               # 1-step shareable EndpointTickets
+base64 = "0.22"`;
 
-# Enable with \`cargo build --features iroh-native\` when wiring live Rust QUIC media:
-iroh = { version = "0.91", optional = true }           # Direct Ed25519 QUIC P2P + NAT traversal
-iroh-live = { version = "0.1", optional = true }       # Media over QUIC (MoQ) per-track streams
-iroh-blobs = { version = "0.91", optional = true }     # BLAKE3-verified resumable ISO vault sync
-iroh-gossip = { version = "0.91", optional = true }    # Serverless room state, markers & chat
-mdns-sd = { version = "0.13", optional = true }        # ZeroConf LAN auto-discovery`;
-
-const TAURI_IPC_SNIPPET = `// Tauri 2 IPC Bridge (src-tauri/src/lib.rs <-> src/engine/irohLiveTransport.ts)
-invoke("iroh_host_start",    { roomCode, peerId, programNamespace }) -> { nodeId, ticket }
-invoke("iroh_connect_ticket",{ roomCode, peerId, ticket, role })     -> { connected, peerNodeId }
-invoke("iroh_publish_tracks",{ roomCode, peerId, tracks })           -> { publishedCount }
-invoke("iroh_sync_iso_blob", { sessionId, chunkKey, sha256, bytes }) -> { queued }
-invoke("iroh_stop_session",  { roomCode })                           -> { stopped }`;
+const TAURI_IPC_SNIPPET = `// Tauri 2 IPC Bridge (src-tauri/src/lib.rs <-> src/engine/*)
+invoke("get_native_capabilities")                                     -> NativeCapabilitiesSnapshot
+invoke("lan_server_start",        { port })                           -> LanServerStatus
+invoke("mdns_start",              { peerId, roomCode, lanPort, ... }) -> MdnsStatus
+invoke("iroh_configure_endpoint", { posture, customRelayUrl })        -> IrohEndpointStatus
+invoke("iroh_host_start",         { roomCode, peerId, ... })          -> { nodeId, ticket, posture }
+invoke("iroh_connect_ticket",     { roomCode, peerId, ticket, role }) -> { connected, peerNodeId }
+invoke("iroh_send_media_segment", { sourceId, mimeType, seq, ... })   -> bool
+invoke("iroh_gossip_broadcast",   { roomCode, commandJson })          -> bool
+invoke("iroh_sync_iso_blob",      { sessionId, chunkKey, sha256, ...})-> bool
+invoke("reset_media_permissions")                                     -> bool (Linux WebKitGTK)`;
 
 const RELEASE_COMMANDS = `# 1. GitHub Pages static web deploy (runs automatically on push to main)
 BASE_PATH="/fieldcast/" npm run build
@@ -65,7 +70,7 @@ const SIM_GUESTS: SimGuest[] = [
     profile: {
       runtimeMode: 'tauri-native',
       supportedProtocols: ['iroh-live', 'webrtc'],
-      irohTicket: 'node1q9x7...fieldcast',
+      irohTicket: 'endpointaa...fieldcast',
     },
   },
   {
@@ -75,13 +80,13 @@ const SIM_GUESTS: SimGuest[] = [
     profile: {
       runtimeMode: 'tauri-native',
       supportedProtocols: ['iroh-live', 'webrtc'],
-      irohTicket: 'node1m4p2...android',
+      irohTicket: 'endpointbb...android',
     },
   },
   {
     id: 'guest-browser',
-    label: 'Sam (1-Click Invite)',
-    device: 'Chrome / Safari Web Browser (Zero Install)',
+    label: 'Sam (Wi-Fi Browser Guest)',
+    device: 'Chrome / Safari Web Browser (Zero Install via Embedded LAN Server)',
     profile: {
       runtimeMode: 'web',
       supportedProtocols: ['webrtc'],
@@ -94,6 +99,16 @@ export const NativeStackView: React.FC<NativeStackViewProps> = ({
   commandLog,
   onNotify,
 }) => {
+  const {
+    networkPosture,
+    lanOnlyIce,
+    customIceServers,
+    nativeCaps,
+    lanServerStatus,
+    irohStatus,
+    mdnsStatus,
+  } = useNetworkStore();
+
   const [tab, setTab] = useState<ArchTab>('hybrid-matrix');
   const [simHostMode, setSimHostMode] = useState<RuntimeMode>('tauri-native');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -103,7 +118,7 @@ export const NativeStackView: React.FC<NativeStackViewProps> = ({
       ? {
           runtimeMode: 'tauri-native',
           supportedProtocols: ['iroh-live', 'webrtc'],
-          irohTicket: 'node1host...studio',
+          irohTicket: 'endpoint00...studio',
         }
       : {
           runtimeMode: 'web',
@@ -121,16 +136,34 @@ export const NativeStackView: React.FC<NativeStackViewProps> = ({
     }
   };
 
+  const icePolicyLabel = lanOnlyIce
+    ? 'Strict LAN-Only (iceServers: [])'
+    : customIceServers.length > 0
+      ? `Custom STUN/TURN (${customIceServers.length})`
+      : 'Browser Default STUN';
+
+  const lanServerSummary = lanServerStatus?.running
+    ? `${lanServerStatus.httpUrl} (${lanServerStatus.connectedClients} ws)`
+    : runtime.mode === 'tauri-native'
+      ? 'Stopped'
+      : 'Web Runtime (N/A)';
+
+  const irohSummary = irohStatus?.active
+    ? `${String(irohStatus.posture).toUpperCase()} · ${irohStatus.endpointId?.slice(0, 12) || 'bound'}... (${irohStatus.connectedPeers} peers)`
+    : runtime.mode === 'tauri-native'
+      ? `Standby (${networkPosture})`
+      : 'Browser Mode (WebRTC Only)';
+
   return (
     <div className="max-w-[1280px] mx-auto px-6 py-8 space-y-8">
       {/* Header */}
       <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 pb-6 border-b border-slate-200 dark:border-[#262B34]">
         <div>
           <p className="text-xs font-mono text-slate-500 dark:text-[#8B95A5] mb-1.5">
-            Hybrid Dual-Stack Architecture · Tauri 2 + iroh-live (MoQ) + WebRTC Fallback
+            Local-First Hybrid Stack · Tauri 2 + Iroh 1.0 QUIC + Embedded LAN Server + mDNS-SD
           </p>
           <h1 className="text-2xl md:text-3xl font-bold tracking-tight text-slate-900 dark:text-[#F2F4F8]">
-            Native Stack, Hybrid Transport & Release Pipeline
+            Native Stack, Live Network Telemetry &amp; Releases
           </h1>
         </div>
         <div className="flex flex-wrap items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-[#16191E] border border-slate-200 dark:border-[#262B34] self-start lg:self-auto">
@@ -156,7 +189,7 @@ export const NativeStackView: React.FC<NativeStackViewProps> = ({
             }`}
           >
             <Cpu className="w-3.5 h-3.5" />
-            <span>Tauri 2 + iroh-live</span>
+            <span>Tauri 2 + Iroh 1.0</span>
           </button>
           <button
             type="button"
@@ -168,7 +201,7 @@ export const NativeStackView: React.FC<NativeStackViewProps> = ({
             }`}
           >
             <GitBranch className="w-3.5 h-3.5" />
-            <span>CI Releases & Pages</span>
+            <span>CI Releases &amp; Pages</span>
           </button>
           <button
             type="button"
@@ -185,27 +218,44 @@ export const NativeStackView: React.FC<NativeStackViewProps> = ({
         </div>
       </div>
 
-      {/* Live RuntimeBridge Capabilities Strip */}
+      {/* Truthful Live Runtime Telemetry Strip */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         {[
           {
             label: 'Active Runtime',
-            value:
-              runtime.mode === 'tauri-native'
-                ? 'Tauri 2 Rust Core (Dual-Stack)'
-                : 'Web Runtime (WebRTC Only)',
+            value: runtime.platformLabel,
+            sub: nativeCaps ? `Platform: ${nativeCaps.platform.toUpperCase()}` : 'Browser Engine',
           },
-          { label: 'P2P Transport', value: runtime.p2pTransport },
-          { label: 'Peer Discovery', value: runtime.discoveryEngine },
-          { label: 'Local Track Vault', value: runtime.storageBackend },
+          {
+            label: 'Iroh QUIC Endpoint',
+            value: irohSummary,
+            sub: `WebRTC ICE: ${icePolicyLabel}`,
+          },
+          {
+            label: 'Embedded LAN Server',
+            value: lanServerSummary,
+            sub: mdnsStatus?.active
+              ? `mDNS Active (${mdnsStatus.peerCount} peers)`
+              : mdnsStatus?.lastError
+                ? mdnsStatus.lastError
+                : 'mDNS Inactive',
+          },
+          {
+            label: 'Local Track Vault',
+            value: runtime.storageBackend,
+            sub: runtime.audioCapture,
+          },
         ].map((item) => (
           <div
             key={item.label}
             className="p-4 rounded-lg border border-slate-200 dark:border-[#262B34] bg-white dark:bg-[#14171C]"
           >
             <p className="text-xs font-mono text-slate-500 dark:text-[#8B95A5]">{item.label}</p>
-            <p className="text-sm font-semibold text-slate-900 dark:text-[#F2F4F8] mt-1">
+            <p className="text-sm font-semibold text-slate-900 dark:text-[#F2F4F8] mt-1 break-words">
               {item.value}
+            </p>
+            <p className="text-[11px] font-mono text-slate-500 dark:text-[#8B95A5] mt-1 truncate">
+              {item.sub}
             </p>
           </div>
         ))}
@@ -256,7 +306,7 @@ export const NativeStackView: React.FC<NativeStackViewProps> = ({
                   <tr className="border-b border-slate-200 dark:border-[#262B34] text-slate-500 dark:text-[#8B95A5]">
                     <th className="py-2.5 pr-4 font-semibold">Connected Guest</th>
                     <th className="py-2.5 px-4 font-semibold">Negotiated Protocol</th>
-                    <th className="py-2.5 px-4 font-semibold">Media & ISO Sync Engine</th>
+                    <th className="py-2.5 px-4 font-semibold">Media &amp; ISO Sync Engine</th>
                     <th className="py-2.5 pl-4 font-semibold">Policy Decision</th>
                   </tr>
                 </thead>
@@ -302,13 +352,13 @@ export const NativeStackView: React.FC<NativeStackViewProps> = ({
 
             <div className="pt-3 border-t border-slate-200 dark:border-[#262B34] grid grid-cols-1 md:grid-cols-2 gap-3 text-xs font-mono">
               <div className="p-3 rounded-md bg-slate-50 dark:bg-[#0E1013] border border-slate-200 dark:border-[#262B34]">
-                <span className="text-slate-500 dark:text-[#8B95A5]">MoQ Guest Track Namespace: </span>
+                <span className="text-slate-500 dark:text-[#8B95A5]">QUIC Guest Track Namespace: </span>
                 <span className="text-slate-900 dark:text-[#F2F4F8]">
                   {buildMoqTrackNamespace('FC-4821', 'peer-alex', 'local-cam-1')}
                 </span>
               </div>
               <div className="p-3 rounded-md bg-slate-50 dark:bg-[#0E1013] border border-slate-200 dark:border-[#262B34]">
-                <span className="text-slate-500 dark:text-[#8B95A5]">MoQ Host Program Return: </span>
+                <span className="text-slate-500 dark:text-[#8B95A5]">QUIC Host Program Return: </span>
                 <span className="text-slate-900 dark:text-[#F2F4F8]">
                   {buildMoqProgramNamespace('FC-4821')}
                 </span>
@@ -318,13 +368,13 @@ export const NativeStackView: React.FC<NativeStackViewProps> = ({
         </div>
       )}
 
-      {/* TAB 2: TAURI 2 + IROH-LIVE CRATE & IPC CONTRACT */}
+      {/* TAB 2: TAURI 2 + IROH 1.0 CRATE & IPC CONTRACT */}
       {tab === 'tauri-wrap' && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           <div className="p-5 rounded-lg border border-slate-200 dark:border-[#262B34] bg-white dark:bg-[#14171C] space-y-3">
             <div className="flex items-center justify-between gap-2">
               <h2 className="text-sm font-semibold text-slate-900 dark:text-[#F2F4F8]">
-                01. Rust Native Crates (src-tauri/Cargo.toml)
+                01. Active Rust Native Crates (src-tauri/Cargo.toml)
               </h2>
               <button
                 type="button"
@@ -340,7 +390,8 @@ export const NativeStackView: React.FC<NativeStackViewProps> = ({
               </button>
             </div>
             <p className="text-xs text-slate-600 dark:text-[#8B95A5] leading-relaxed">
-              The repository now ships a ready-to-build <code className="font-mono">src-tauri/</code> shell. Default builds compile fast across Windows, macOS, Linux, and Android; enabling the <code className="font-mono">iroh-native</code> Cargo feature activates live QUIC MoQ streaming and BLAKE3 blob sync.
+              Native builds compile with embedded <code className="font-mono">axum</code> LAN hosting,
+              <code className="font-mono"> mdns-sd</code> discovery, and pure-Rust <code className="font-mono">iroh 1.0</code> QUIC enabled by default across Windows, macOS, Linux, and Android.
             </p>
             <pre className="p-4 rounded-md bg-slate-950 text-slate-100 font-mono text-xs overflow-x-auto leading-relaxed">
               <code>{TAURI_CARGO_SNIPPET}</code>
@@ -366,7 +417,7 @@ export const NativeStackView: React.FC<NativeStackViewProps> = ({
               </button>
             </div>
             <p className="text-xs text-slate-600 dark:text-[#8B95A5] leading-relaxed">
-              <code className="font-mono">IrohLiveTransportAdapter</code> delegates native peer lifecycle, MoQ track announcements, and ISO vault replication over these typed Tauri commands while <code className="font-mono">WebRtcTransportAdapter</code> handles Browser Guests simultaneously.
+              The frontend queries live capabilities via <code className="font-mono">get_native_capabilities</code> and bridges QUIC streams, embedded LAN hosting, mDNS peers, and Linux media permission resets over these Tauri commands.
             </p>
             <pre className="p-4 rounded-md bg-slate-950 text-slate-100 font-mono text-xs overflow-x-auto leading-relaxed">
               <code>{TAURI_IPC_SNIPPET}</code>
@@ -407,7 +458,7 @@ export const NativeStackView: React.FC<NativeStackViewProps> = ({
           <div className="p-5 rounded-lg border border-slate-200 dark:border-[#262B34] bg-white dark:bg-[#14171C] space-y-3">
             <div className="flex items-center justify-between gap-2">
               <h2 className="text-sm font-semibold text-slate-900 dark:text-[#F2F4F8]">
-                Publishing Releases & Enabling GitHub Pages
+                Publishing Releases &amp; Enabling GitHub Pages
               </h2>
               <button
                 type="button"
@@ -423,7 +474,7 @@ export const NativeStackView: React.FC<NativeStackViewProps> = ({
               </button>
             </div>
             <p className="text-xs text-slate-600 dark:text-[#8B95A5] leading-relaxed">
-              Once you push this repository to GitHub: enable <strong>Settings -&gt; Pages -&gt; Source: GitHub Actions</strong> for automatic static web deployments, and push any <code className="font-mono">v*</code> tag (or run the Release workflow manually) to publish Windows, macOS, Linux (DEB + RPM + AppImage), and Android (APK + AAB) installers.
+              Push any <code className="font-mono">v*</code> tag (or run the Release workflow manually) to publish Windows, macOS, Linux (DEB + RPM + AppImage), and Android (APK + AAB) installers.
             </p>
             <pre className="p-4 rounded-md bg-slate-950 text-slate-100 font-mono text-xs overflow-x-auto leading-relaxed">
               <code>{RELEASE_COMMANDS}</code>
@@ -457,8 +508,8 @@ export const NativeStackView: React.FC<NativeStackViewProps> = ({
                         entry.direction === 'out'
                           ? 'text-[#16A34A]'
                           : entry.direction === 'in'
-                          ? 'text-[#D97706]'
-                          : 'text-slate-500 dark:text-[#8B95A5]'
+                            ? 'text-[#D97706]'
+                            : 'text-slate-500 dark:text-[#8B95A5]'
                       }`}
                     >
                       {entry.direction}

@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import {
   QUALITY_PRESETS,
+  type MediaPermissionState,
   type MediaSourceItem,
   type PeerRole,
   type QualityPresetId,
@@ -47,11 +48,15 @@ interface GreenRoomViewProps {
   localStream: MediaStream | null;
   localCameras: MediaSourceItem[];
   mediaError: string | null;
+  mediaPermissionState: MediaPermissionState;
+  canResetMediaPermissions: boolean;
   micMuted: boolean;
   cameraOff: boolean;
   onToggleMic: () => void;
   onToggleCamera: () => void;
+  onEnableMedia: () => void;
   onRetryDevices: () => void;
+  onResetMediaPermissions: () => void;
   onTestSpeakers: () => void;
   getAudioLevelDb: () => number;
   darkMode: boolean;
@@ -82,11 +87,15 @@ export const GreenRoomView: React.FC<GreenRoomViewProps> = ({
   localStream,
   localCameras,
   mediaError,
+  mediaPermissionState,
+  canResetMediaPermissions,
   micMuted,
   cameraOff,
   onToggleMic,
   onToggleCamera,
+  onEnableMedia,
   onRetryDevices,
+  onResetMediaPermissions,
   onTestSpeakers,
   getAudioLevelDb,
   darkMode,
@@ -131,7 +140,7 @@ export const GreenRoomView: React.FC<GreenRoomViewProps> = ({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 mt-8 items-start">
         {/* Left Column: Live Enhanced Camera Preview & Audio Level Calibration */}
         <div className="lg:col-span-7 flex flex-col gap-5">
-          <div className="aspect-video w-full">
+          <div className="relative aspect-video w-full">
             <VideoTile
               name={displayName.trim() || 'Studio Host'}
               roleLabel={role === 'host' ? 'Host' : 'Guest'}
@@ -143,6 +152,37 @@ export const GreenRoomView: React.FC<GreenRoomViewProps> = ({
               getAudioLevelDb={getAudioLevelDb}
               featured
             />
+
+            {(mediaPermissionState === 'idle-prompt' ||
+              mediaPermissionState === 'requesting') && (
+              <div className="absolute inset-0 z-10 rounded-lg bg-[#0E1013]/85 backdrop-blur-[2px] flex flex-col items-center justify-center p-6 text-center gap-3">
+                <div className="w-11 h-11 rounded-lg border border-white/15 bg-white/5 flex items-center justify-center text-[#F2F4F8]">
+                  <Camera className="w-5 h-5" />
+                </div>
+                <div className="space-y-1 max-w-sm">
+                  <p className="text-sm font-semibold text-[#F2F4F8]">
+                    Enable Camera &amp; Microphone
+                  </p>
+                  <p className="text-xs text-[#94A3B8] leading-relaxed">
+                    Click once to grant hardware access. Media stays local on your device unless
+                    you connect a peer.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={mediaPermissionState === 'requesting'}
+                  onClick={onEnableMedia}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold rounded-md bg-[#E11D48] hover:bg-[#BE123C] text-white transition-colors whitespace-nowrap disabled:opacity-60 cursor-pointer"
+                >
+                  <Mic className="w-3.5 h-3.5" />
+                  <span>
+                    {mediaPermissionState === 'requesting'
+                      ? 'Requesting Access...'
+                      : 'Enable Camera & Microphone'}
+                  </span>
+                </button>
+              </div>
+            )}
           </div>
 
           {mediaError && (
@@ -150,18 +190,33 @@ export const GreenRoomView: React.FC<GreenRoomViewProps> = ({
               <div className="flex items-start gap-2.5 text-sm text-amber-800 dark:text-amber-200">
                 <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-[#D97706]" />
                 <div>
-                  <p className="font-medium">Camera or microphone unavailable</p>
+                  <p className="font-medium">
+                    {mediaPermissionState === 'fallback-audio'
+                      ? 'Audio-only fallback active'
+                      : 'Camera or microphone unavailable'}
+                  </p>
                   <p className="text-xs opacity-85 mt-0.5">{mediaError}</p>
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={onRetryDevices}
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md border border-[#D97706]/40 bg-white dark:bg-[#16191E] text-slate-900 dark:text-[#F2F4F8] hover:bg-slate-50 dark:hover:bg-[#1C2027] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <RefreshCw className="w-3.5 h-3.5" />
-                Retry Access
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                {mediaPermissionState === 'denied' && canResetMediaPermissions && (
+                  <button
+                    type="button"
+                    onClick={onResetMediaPermissions}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md border border-[#E11D48]/40 bg-[#E11D48]/10 text-[#E11D48] hover:bg-[#E11D48]/20 transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    Reset Media Permissions
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={onRetryDevices}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md border border-[#D97706]/40 bg-white dark:bg-[#16191E] text-slate-900 dark:text-[#F2F4F8] hover:bg-slate-50 dark:hover:bg-[#1C2027] transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  Retry Access
+                </button>
+              </div>
             </div>
           )}
 

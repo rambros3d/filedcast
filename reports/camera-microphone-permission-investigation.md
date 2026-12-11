@@ -199,4 +199,14 @@ instances were stopped; unrelated userbackends (Paseo, syncthing,
 gnome-shell) were the top CPU consumers at that point and were left alone.
 No user data was affected.
 
+---
+
+## 8. Implementation Status (Follow-Ups Completed)
+
+The follow-up items identified in §2, §3, and §6 have been implemented:
+
+1. **Explicit User-Gesture First-Run Prompt:** `GreenRoomView` and `GuestKnockScreen` now present an inline **Enable Camera & Microphone** button on first run instead of auto-acquiring blindly on mount. Returning users who already granted permission still auto-acquire seamlessly.
+2. **3-Tier Constraint Fallback Cascade (Android / Low-Cap Devices):** `acquireMedia()` in `src/App.tsx` now degrades cleanly from 48 kHz studio-raw audio+video to relaxed audio+video (resolving Android WebView `NotReadableError` / `OverconstrainedError` on strict `sampleRate` constraints), and finally to relaxed audio-only with an inline banner explaining the fallback.
+3. **Linux WebKitGTK WebRTC Flag + 1-Click Permission Reset:** `src-tauri/src/linux_media.rs` now enables both `set_enable_media_stream(true)` and `set_enable_webrtc(true)` and exposes the `reset_media_permissions` Tauri command, which clears WebKitGTK's `DEVICE_ID_HASH_SALT`, `MEMORY_CACHE`, and `DISK_CACHE` while preserving IndexedDB recordings and local settings. When a Linux Desktop build hits `NotAllowedError`, the UI surfaces a 1-click **Reset Media Permissions** button.
+
 *End of report.*

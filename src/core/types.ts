@@ -285,6 +285,68 @@ export interface PeerNode {
   sync: PeerSyncStats;
 }
 
+export type NetworkPosture = 'lan-only' | 'iroh-wan' | 'custom-relay';
+
+export type MediaPermissionState =
+  | 'idle-prompt'
+  | 'requesting'
+  | 'granted'
+  | 'denied'
+  | 'fallback-audio';
+
+export interface LanServerStatusSnapshot {
+  running: boolean;
+  port: number;
+  lanIp: string;
+  httpUrl: string;
+  wsUrl: string;
+  localWsUrl: string;
+  connectedClients: number;
+  activeRooms: number;
+}
+
+export interface MdnsStatusSnapshot {
+  active: boolean;
+  advertised: boolean;
+  serviceType: string;
+  peerCount: number;
+  lastError: string | null;
+}
+
+export interface MdnsPeerInfo {
+  fullname: string;
+  peerId: string;
+  displayName: string;
+  roomCode: string;
+  role: string;
+  studioTitle: string;
+  ip: string;
+  port: number;
+  wsUrl: string;
+  httpUrl: string;
+  irohEndpointId: string | null;
+  lastSeen: number;
+}
+
+export interface IrohEndpointStatusSnapshot {
+  active: boolean;
+  posture: NetworkPosture | string;
+  relayUrl: string | null;
+  endpointId: string | null;
+  ticket: string | null;
+  connectedPeers: number;
+  nativeQuicEnabled: boolean;
+}
+
+export interface NativeCapabilitiesSnapshot {
+  platform: 'linux' | 'macos' | 'windows' | 'android' | 'unknown';
+  nativeQuicCompiled: boolean;
+  iroh: IrohEndpointStatusSnapshot;
+  lanServer: LanServerStatusSnapshot;
+  mdns: MdnsStatusSnapshot;
+  canResetMediaPermissions: boolean;
+}
+
 export interface LanAnnouncement {
   peerId: string;
   displayName: string;
@@ -297,6 +359,9 @@ export interface LanAnnouncement {
   runtimeMode?: RuntimeMode;
   supportedProtocols?: MediaProtocol[];
   irohTicket?: string;
+  lanServerUrl?: string;
+  lanWsUrl?: string;
+  irohEndpointId?: string;
 }
 
 export interface RuntimeCapabilities {

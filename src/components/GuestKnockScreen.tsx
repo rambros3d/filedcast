@@ -10,8 +10,9 @@ import {
   AlertCircle,
   Sparkles,
   Plus,
+  RefreshCw,
 } from 'lucide-react';
-import type { MediaSourceItem } from '../core/types';
+import type { MediaPermissionState, MediaSourceItem } from '../core/types';
 import { AudioMeterBar } from './AudioMeterBar';
 import { EffectsPanel } from './EffectsPanel';
 
@@ -31,6 +32,11 @@ interface GuestKnockScreenProps {
   knockStatus: GuestKnockStatus;
   knockMessage: string | null;
   hostNameHint: string | null;
+  mediaPermissionState: MediaPermissionState;
+  mediaError: string | null;
+  canResetMediaPermissions: boolean;
+  onEnableMedia: () => void;
+  onResetMediaPermissions: () => void;
   onRequestJoin: () => void;
   onCancelInvite: () => void;
 }
@@ -49,6 +55,11 @@ export const GuestKnockScreen: React.FC<GuestKnockScreenProps> = ({
   knockStatus,
   knockMessage,
   hostNameHint,
+  mediaPermissionState,
+  mediaError,
+  canResetMediaPermissions,
+  onEnableMedia,
+  onResetMediaPermissions,
   onRequestJoin,
   onCancelInvite,
 }) => {
@@ -106,12 +117,42 @@ export const GuestKnockScreen: React.FC<GuestKnockScreenProps> = ({
                 primaryCam && !cameraOff ? 'opacity-100' : 'opacity-0'
               }`}
             />
-            {(!primaryCam || cameraOff) && (
-              <div className="absolute inset-0 flex flex-col items-center justify-center text-[#8B95A5]">
-                <CameraOff className="w-8 h-8 mb-2" />
-                <span className="text-xs">Camera off · Audio ready</span>
+            {(mediaPermissionState === 'idle-prompt' ||
+              mediaPermissionState === 'requesting') && (
+              <div className="absolute inset-0 z-10 bg-[#0E1013]/85 backdrop-blur-[2px] flex flex-col items-center justify-center p-6 text-center gap-3">
+                <div className="w-10 h-10 rounded-lg border border-white/15 bg-white/5 flex items-center justify-center text-[#F2F4F8]">
+                  <Camera className="w-5 h-5" />
+                </div>
+                <p className="text-sm font-semibold text-[#F2F4F8]">
+                  Enable Camera &amp; Microphone
+                </p>
+                <p className="text-xs text-[#94A3B8] max-w-xs">
+                  Click once to check your camera and microphone before knocking to join.
+                </p>
+                <button
+                  type="button"
+                  disabled={mediaPermissionState === 'requesting'}
+                  onClick={onEnableMedia}
+                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-md bg-[#E11D48] hover:bg-[#BE123C] text-white whitespace-nowrap disabled:opacity-60 cursor-pointer"
+                >
+                  <Mic className="w-3.5 h-3.5" />
+                  <span>
+                    {mediaPermissionState === 'requesting'
+                      ? 'Requesting Access...'
+                      : 'Enable Camera & Microphone'}
+                  </span>
+                </button>
               </div>
             )}
+
+            {(!primaryCam || cameraOff) &&
+              mediaPermissionState !== 'idle-prompt' &&
+              mediaPermissionState !== 'requesting' && (
+                <div className="absolute inset-0 flex flex-col items-center justify-center text-[#8B95A5]">
+                  <CameraOff className="w-8 h-8 mb-2" />
+                  <span className="text-xs">Camera off · Audio ready</span>
+                </div>
+              )}
             <div className="absolute bottom-3 inset-x-3 flex items-center justify-between gap-3">
               <div className="flex items-center gap-2">
                 <button
@@ -156,10 +197,35 @@ export const GuestKnockScreen: React.FC<GuestKnockScreenProps> = ({
                 }`}
               >
                 <Sparkles className="w-3.5 h-3.5" />
-                Video & Audio Effects
+                Video &amp; Audio Effects
               </button>
             </div>
           </div>
+
+          {mediaError && (
+            <div className="p-3.5 rounded-lg border border-amber-500/40 bg-amber-500/10 text-xs text-amber-800 dark:text-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <span>{mediaError}</span>
+              <div className="flex items-center gap-2 shrink-0">
+                {mediaPermissionState === 'denied' && canResetMediaPermissions && (
+                  <button
+                    type="button"
+                    onClick={onResetMediaPermissions}
+                    className="px-2.5 py-1.5 rounded-md border border-[#E11D48]/40 bg-[#E11D48]/10 text-[#E11D48] font-medium whitespace-nowrap cursor-pointer"
+                  >
+                    Reset Permissions
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={onEnableMedia}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-amber-500/40 bg-white dark:bg-[#16191E] text-slate-900 dark:text-[#F2F4F8] font-medium whitespace-nowrap cursor-pointer"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  Retry
+                </button>
+              </div>
+            </div>
+          )}
 
           <div className="p-3.5 rounded-lg border border-slate-200 dark:border-[#262B34] bg-white dark:bg-[#14171C]">
             <div className="text-[11px] font-mono uppercase text-slate-500 dark:text-[#8B95A5] mb-2">

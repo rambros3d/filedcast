@@ -194,4 +194,25 @@ missing piece is an *embedded* local relay/discovery (P1/P2), with real iroh
 remove the public deployment from the desktop pairing path (P0) and build the
 local relay (P1) — not to depend on hosted infrastructure.
 
+---
+
+## 7. Implementation Status (P0-P3 Completed)
+
+All four phases recommended above have been implemented across the Rust Tauri backend and TypeScript frontend:
+
+- **P0 (Honesty + Local-First Defaults):**
+  - Removed the public GitHub Pages invite URL completely from the Desktop Connect modal.
+  - Added persisted network settings (`src/stores/useNetworkStore.ts`) with a 3-way Network Posture (`lan-only`, `iroh-wan`, `custom-relay`), runtime-configurable LAN WebSocket signaling URL, and strict LAN-only WebRTC ICE (`iceServers: []`, zero Google STUN) enabled by default on Desktop/Android.
+  - Replaced hardcoded capability claims in `runtimeBridge.ts`, `transportPolicy.ts`, and `NativeStackView.tsx` with live telemetry queried from Rust via `get_native_capabilities`.
+- **P1 (Embedded Rust LAN Server):**
+  - Implemented `src-tauri/src/lan_server.rs` using `axum` 0.8 + `tokio` serving `/ws/lan-beacon` (wire-compatible with `src/engine/roomSignaling.ts`), `/api/health`, and bundled frontend static assets via Tauri `asset_resolver()`.
+  - Desktop hosts now share `http://<lan-ip>:<port>/?join=<ROOM>` directly with browser and native guests on the LAN with zero Node server or internet dependency.
+- **P2 (Zero-Config OS mDNS Discovery):**
+  - Implemented `src-tauri/src/mdns_discovery.rs` using `mdns-sd` advertising and browsing `_fieldcast._tcp.local.` and streaming discovered studios into `roomSignaling.ts` via `mdns:peers`.
+  - Added Android `ACCESS_NETWORK_STATE`, `ACCESS_WIFI_STATE`, and `CHANGE_WIFI_MULTICAST_STATE` permissions in `.github/workflows/release.yml`.
+- **P3 (Real Iroh 1.0 QUIC Transport & Zero-Server WAN Mode):**
+  - Implemented `src-tauri/src/iroh_node.rs` using `iroh = "1"` and `iroh-tickets = "1"` with `ALPN = b"fieldcast/studio/1"`.
+  - `lan-only` constructs `Endpoint::empty_builder()` (no external relays or DNS/pkarr lookups); `iroh-wan` constructs `Endpoint::builder(presets::N0)` for end-to-end encrypted 1-step `EndpointTicket` invites across NATs without Fieldcast-hosted servers; `custom-relay` supports self-hosted `iroh-relay` URLs.
+  - Wired `src/engine/irohMediaBridge.ts` and `src/engine/irohLiveTransport.ts` for multiplexed QUIC control commands, chunked live media streaming (MediaRecorder <-> MSE), and SHA-256 verified ISO chunk transfer.
+
 *End of report.*

@@ -5,7 +5,7 @@ description = "Fieldcast local-first P2P podcast & live broadcast studio"
 authors = ["Fieldcast Contributors"]
 license = "MIT"
 edition = "2021"
-rust-version = "1.77.2"
+rust-version = "1.82"
 
 [lib]
 name = "fieldcast_lib"
@@ -18,14 +18,20 @@ tauri-build = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tauri = { version = "2", features = [] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util"] }
+axum = { version = "0.8", features = ["ws"] }
+futures-util = "0.3"
+local-ip-address = "0.6"
+mdns-sd = "0.13"
+iroh = "1"
+iroh-tickets = "1"
+base64 = "0.22"
 
-# Linux: enable-media-stream in the WebKitGTK webview (see src/linux_media.rs).
+# Linux: enable-media-stream & enable-webrtc in the WebKitGTK webview (see src/linux_media.rs).
 # Version/feature set matched to wry 0.58 so both share one webkit2gtk copy.
 [target.'cfg(target_os = "linux")'.dependencies]
 webkit2gtk = { version = "3", features = ["v2_38"] }
 
 [features]
-default = []
-# Future live Rust QUIC media feature gate:
-# Enable when wiring native iroh-live + iroh-blobs + mdns-sd capture pipelines.
+default = ["iroh-native"]
 iroh-native = []

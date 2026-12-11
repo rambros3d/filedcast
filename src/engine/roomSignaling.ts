@@ -1,6 +1,7 @@
 import type {
   KnockRequest,
   LanAnnouncement,
+  MdnsPeerInfo,
   MediaProtocol,
   PeerRole,
   RuntimeMode,
@@ -42,15 +43,17 @@ export interface RoomSignalingCallbacks {
   onRoomError: (info: { roomCode: string; message: string }) => void;
 }
 
-export function isStaticHostWithoutRelay(): boolean {
+export function isStaticHostWithoutRelay(runtimeRelayUrl?: string | null): boolean {
   if (typeof window === 'undefined') return false;
+  if (runtimeRelayUrl && runtimeRelayUrl.trim().length > 0) return false;
   const envUrl = (import.meta.env.VITE_SIGNALING_URL as string | undefined)?.trim();
   if (envUrl) return false;
   const host = window.location.hostname.toLowerCase();
   return (
     host.endsWith('.github.io') ||
     window.location.protocol === 'file:' ||
-    window.location.protocol === 'tauri:'
+    window.location.protocol === 'tauri:' ||
+    host === 'tauri.localhost'
   );
 }
 
@@ -102,16 +105,73 @@ export class RoomSignalingService {
   private bcHeartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private wsRetryCount = 0;
   private closed = false;
+  private customRelayUrl: string | null = null;
 
   constructor(localPeerId: string, callbacks: RoomSignalingCallbacks) {
     this.localPeerId = localPeerId;
     this.callbacks = callbacks;
   }
 
-  public start(): void {
+  public start(initialRelayUrl?: string | null): void {
     this.closed = false;
+    if (typeof initialRelayUrl === 'string' && initialRelayUrl.trim()) {
+      this.customRelayUrl = initialRelayUrl.trim();
+    }
     this.startBroadcastChannel();
     this.connectWebSocket();
+  }
+
+  public setRelayUrl(url: string | null): void {
+    const normalized = url && url.trim().length > 0 ? url.trim() : null;
+    if (normalized === this.customRelayUrl && this.ws && this.ws.readyState === WebSocket.OPEN) {
+      return;
+    }
+    this.customRelayUrl = normalized;
+    this.wsRetryCount = 0;
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (this.ws) {
+      const old = this.ws;
+      this.ws = null;
+      old.onclose = null;
+      old.close();
+    }
+    if (!this.closed) {
+      this.connectWebSocket();
+    }
+  }
+
+  public getActiveRelayUrl(): string | null {
+    return this.resolveSignalingUrl();
+  }
+
+  public mergeMdnsPeers(mdnsPeers: MdnsPeerInfo[]): void {
+    for (const [id, peer] of this.peersById.entries()) {
+      if (peer.source === 'mdns-native') {
+        this.peersById.delete(id);
+      }
+    }
+    for (const p of mdnsPeers) {
+      if (!p.peerId || p.peerId === this.localPeerId) continue;
+      this.peersById.set(p.peerId, {
+        peerId: p.peerId,
+        displayName: p.displayName || 'Fieldcast Node',
+        role: p.role === 'host' ? 'host' : 'guest',
+        roomCode: p.roomCode || 'FC-LOCAL',
+        roomTitle: p.studioTitle || 'Fieldcast Studio',
+        qualityPreset: '1080p + 48kHz WAV',
+        announcedAt: p.lastSeen || Date.now(),
+        source: 'mdns-native',
+        runtimeMode: 'tauri-native',
+        supportedProtocols: p.irohEndpointId ? ['iroh-live', 'webrtc'] : ['webrtc'],
+        lanServerUrl: p.httpUrl || undefined,
+        lanWsUrl: p.wsUrl || undefined,
+        irohEndpointId: p.irohEndpointId || undefined,
+      });
+    }
+    this.emitPeers();
   }
 
   private startBroadcastChannel(): void {
@@ -245,9 +305,20 @@ export class RoomSignalingService {
 
   private resolveSignalingUrl(): string | null {
     if (typeof window === 'undefined') return null;
+    if (this.customRelayUrl) {
+      if (this.customRelayUrl.startsWith('ws://') || this.customRelayUrl.startsWith('wss://')) {
+        return this.customRelayUrl;
+      }
+      if (this.customRelayUrl.startsWith('http://')) {
+        return `${this.customRelayUrl.replace(/^http:\/\//, 'ws://').replace(/\/$/, '')}/ws/lan-beacon`;
+      }
+      if (this.customRelayUrl.startsWith('https://')) {
+        return `${this.customRelayUrl.replace(/^https:\/\//, 'wss://').replace(/\/$/, '')}/ws/lan-beacon`;
+      }
+    }
     const envRelay = (import.meta.env.VITE_SIGNALING_URL as string | undefined)?.trim();
     if (envRelay) return envRelay;
-    if (isStaticHostWithoutRelay()) return null;
+    if (isStaticHostWithoutRelay(this.customRelayUrl)) return null;
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     return `${protocol}//${window.location.host}/ws/lan-beacon`;
   }

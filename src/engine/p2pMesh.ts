@@ -11,13 +11,7 @@ import type {
   TransportKind,
 } from '../core/types';
 import type { StudioAudioBus } from './audioBus';
-
-const RTC_CONFIG: RTCConfiguration = {
-  iceServers: [
-    { urls: 'stun:stun.l.google.com:19302' },
-    { urls: 'stun:stun1.l.google.com:19302' },
-  ],
-};
+import { buildActiveRtcConfiguration } from '../stores/useNetworkStore';
 
 const FRAME_SLICE_BYTES = 48 * 1024; // 48KB safe WebRTC DataChannel frame size
 
@@ -362,7 +356,7 @@ export class P2PStudioMesh {
       this.bundles.delete(peerId);
     }
 
-    const pc = new RTCPeerConnection(RTC_CONFIG);
+    const pc = new RTCPeerConnection(buildActiveRtcConfiguration());
     const remoteProgramStream = new MediaStream();
 
     const bundle: PeerConnectionBundle = {

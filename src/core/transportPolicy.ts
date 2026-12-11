@@ -80,24 +80,45 @@ export function negotiatePeerProtocol(
   };
 }
 
-export function getHostTransportSummary(mode: RuntimeMode): {
+export function getHostTransportSummary(
+  mode: RuntimeMode,
+  nativeCaps?: { nativeQuicCompiled: boolean; lanServer?: { running: boolean } } | null,
+  posture: 'lan-only' | 'iroh-wan' | 'custom-relay' = 'lan-only'
+): {
   headline: string;
   detail: string;
   protocols: MediaProtocol[];
 } {
   if (mode === 'tauri-native') {
+    const quicReady = nativeCaps ? nativeCaps.nativeQuicCompiled : true;
+    const lanNote = nativeCaps?.lanServer?.running
+      ? ' Embedded LAN HTTP/WS server active for zero-install Wi-Fi browser guests.'
+      : '';
+    if (quicReady) {
+      const postureNote =
+        posture === 'iroh-wan'
+          ? 'Iroh WAN relay enabled for 1-step cross-network invites (end-to-end encrypted, no Fieldcast servers).'
+          : posture === 'custom-relay'
+            ? 'Iroh configured with your custom self-hosted relay.'
+            : 'Strict LAN-Only posture active (zero external relays, zero public STUN).';
+      return {
+        headline: 'Native Host: Dual-Stack Iroh QUIC + WebRTC',
+        detail: `${postureNote}${lanNote}`,
+        protocols: ['iroh-live', 'webrtc'],
+      };
+    }
+
     return {
-      headline: 'Native Host: Dual-Stack Iroh-Live + WebRTC',
-      detail:
-        'Accepts Native Tauri guests over iroh-live QUIC/MoQ and zero-install Browser guests over WebRTC simultaneously.',
-      protocols: ['iroh-live', 'webrtc'],
+      headline: 'Native Host: WebRTC Direct',
+      detail: `Running direct WebRTC P2P.${lanNote}`,
+      protocols: ['webrtc'],
     };
   }
 
   return {
     headline: 'Browser Host: WebRTC Only',
     detail:
-      'Browser Hosts connect all Browser and Native guests over WebRTC. Install the Tauri 2 Desktop app to host dual-stack iroh-live + WebRTC rooms.',
+      'Browser Hosts connect all Browser and Native guests over WebRTC. Install the Tauri 2 Desktop app for embedded LAN hosting and dual-stack Iroh QUIC.',
     protocols: ['webrtc'],
   };
 }
