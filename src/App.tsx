@@ -27,7 +27,7 @@ import { RtmpBridgeClient } from './engine/rtmpClient';
 import { getRuntimeCapabilities } from './engine/runtimeBridge';
 import { VideoEffectPipeline } from './engine/videoEffects';
 import { useBroadcastStore } from './stores/useBroadcastStore';
-import { createDefaultVideoSettings, useEffectsStore } from './stores/useEffectsStore';
+import { createDefaultVideoSettings, isVideoEffectActive, useEffectsStore } from './stores/useEffectsStore';
 import { useRtmpStore } from './stores/useRtmpStore';
 import { ConnectPeerModal } from './components/ConnectPeerModal';
 import { GreenRoomView } from './components/GreenRoomView';
@@ -103,7 +103,6 @@ export default function App() {
   const [mediaError, setMediaError] = useState<string | null>(null);
   const [micMuted, setMicMuted] = useState(false);
   const [cameraOff, setCameraOff] = useState(false);
-  const [audioLevelDb, setAudioLevelDb] = useState(-60);
 
   // Live P2P & Discovery State
   const [lanBeaconConnected, setLanBeaconConnected] = useState(false);
@@ -170,6 +169,11 @@ export default function App() {
   displayNameRef.current = displayName;
   roleRef.current = role;
 
+  const getAudioLevelDb = useCallback(
+    () => audioBusRef.current?.getAudioLevelDb() ?? -60,
+    []
+  );
+
   const notify = useCallback((msg: string) => {
     setToast(msg);
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
@@ -228,13 +232,71 @@ export default function App() {
     audioBusRef.current?.applyEffects(audioEffects);
   }, [audioEffects]);
 
-  // Sync on-device Video Effect settings into every active local camera pipeline
+  // Lazily instantiate, update, pause, or bypass per-camera VideoEffectPipelines
   useEffect(() => {
-    for (const [sourceId, pipeline] of videoPipelinesRef.current.entries()) {
-      const cfg = videoEffectsBySource[sourceId] || createDefaultVideoSettings('meet-auto');
-      pipeline.updateSettings(cfg);
+    const streamUpdates = new Map<string, MediaStream>();
+
+    for (const src of localSourcesRef.current) {
+      if (src.kind !== 'camera' || !src.rawStream || src.rawStream.getVideoTracks().length === 0) {
+        continue;
+      }
+      const cfg = videoEffectsBySource[src.sourceId] || createDefaultVideoSettings('natural');
+      const needsPipeline = isVideoEffectActive(cfg);
+      const existingPipe = videoPipelinesRef.current.get(src.sourceId);
+      const isPaused = src.sourceId === 'local-cam-1' ? cameraOff : Boolean(src.cameraOff);
+
+      if (needsPipeline) {
+        let pipe = existingPipe;
+        if (!pipe) {
+          pipe = new VideoEffectPipeline(src.sourceId, src.rawStream, cfg, (liftPct) =>
+            setAutoLightLift(src.sourceId, liftPct)
+          );
+          videoPipelinesRef.current.set(src.sourceId, pipe);
+        } else {
+          pipe.updateSettings(cfg);
+        }
+        pipe.setPaused(isPaused);
+        const targetStream = pipe.getProcessedStream();
+        if (src.stream !== targetStream) {
+          streamUpdates.set(src.sourceId, targetStream);
+        }
+      } else {
+        if (existingPipe) {
+          existingPipe.dispose();
+          videoPipelinesRef.current.delete(src.sourceId);
+        }
+        if (src.stream !== src.rawStream) {
+          streamUpdates.set(src.sourceId, src.rawStream);
+        }
+      }
     }
-  }, [videoEffectsBySource]);
+
+    if (streamUpdates.size > 0) {
+      setLocalSources((prev) =>
+        prev.map((s) => {
+          const next = streamUpdates.get(s.sourceId);
+          return next ? { ...s, stream: next, streamId: next.id } : s;
+        })
+      );
+    }
+  }, [videoEffectsBySource, cameraOff, setAutoLightLift]);
+
+  // Activate Host ProgramCompositor strictly on-demand (0 fps & 0 canvas work when idle)
+  useEffect(() => {
+    const compositor = compositorRef.current;
+    if (!compositor) return;
+    const compositorNeeded =
+      role === 'host' &&
+      (peers.length > 0 ||
+        isLiveRtmp ||
+        (recordingState === 'recording' && recordProgramMaster));
+    compositor.setActive(compositorNeeded);
+    if (compositorNeeded) {
+      meshRef.current?.setProgramReturnStream(compositor.getStream());
+    } else {
+      meshRef.current?.setProgramReturnStream(null);
+    }
+  }, [role, peers.length, isLiveRtmp, recordingState, recordProgramMaster]);
 
   // Keep Host ProgramCompositor synced with active scene, sources, overlays, and recording/live state
   useEffect(() => {
@@ -335,24 +397,30 @@ export default function App() {
         audioBusRef.current.setMicMuted(micMuted);
         audioBusRef.current.applyEffects(useEffectsStore.getState().audio);
 
-        // Attach or update local VideoEffectPipeline for Primary Camera
+        // Pass raw hardware camera straight through unless on-device video effects are active
         let processedStream: MediaStream = rawStream;
-        if (rawStream.getVideoTracks().length > 0) {
-          const existingPipe = videoPipelinesRef.current.get('local-cam-1');
+        const initSettings = useEffectsStore.getState().getVideoSettings('local-cam-1');
+        const existingPipe = videoPipelinesRef.current.get('local-cam-1');
+        if (rawStream.getVideoTracks().length > 0 && isVideoEffectActive(initSettings)) {
           if (existingPipe) {
             existingPipe.setRawStream(rawStream);
+            existingPipe.updateSettings(initSettings);
+            existingPipe.setPaused(cameraOff);
             processedStream = existingPipe.getProcessedStream();
           } else {
-            const initSettings = useEffectsStore.getState().getVideoSettings('local-cam-1');
             const pipe = new VideoEffectPipeline(
               'local-cam-1',
               rawStream,
               initSettings,
               (liftPct) => setAutoLightLift('local-cam-1', liftPct)
             );
+            pipe.setPaused(cameraOff);
             videoPipelinesRef.current.set('local-cam-1', pipe);
             processedStream = pipe.getProcessedStream();
           }
+        } else if (existingPipe) {
+          existingPipe.dispose();
+          videoPipelinesRef.current.delete('local-cam-1');
         }
 
         const activeVidId = rawStream.getVideoTracks()[0]?.getSettings().deviceId || camId;
@@ -406,11 +474,14 @@ export default function App() {
         });
         const sourceId = `local-cam-${crypto.randomUUID().slice(0, 5)}`;
         const initSettings = useEffectsStore.getState().getVideoSettings(sourceId);
-        const pipe = new VideoEffectPipeline(sourceId, raw, initSettings, (liftPct) =>
-          setAutoLightLift(sourceId, liftPct)
-        );
-        videoPipelinesRef.current.set(sourceId, pipe);
-        const processed = pipe.getProcessedStream();
+        let processed: MediaStream = raw;
+        if (isVideoEffectActive(initSettings)) {
+          const pipe = new VideoEffectPipeline(sourceId, raw, initSettings, (liftPct) =>
+            setAutoLightLift(sourceId, liftPct)
+          );
+          videoPipelinesRef.current.set(sourceId, pipe);
+          processed = pipe.getProcessedStream();
+        }
 
         const item: MediaSourceItem = {
           sourceId,
@@ -539,6 +610,12 @@ export default function App() {
         : primaryRawStreamRef.current;
       const firstScreen = localSourcesRef.current.find((s) => s.kind === 'screen')?.stream || null;
 
+      const needProgramMaster =
+        roleRef.current === 'host' && useRtmpStore.getState().recordProgramMaster;
+      if (needProgramMaster && compositorRef.current) {
+        compositorRef.current.setActive(true);
+      }
+
       const recorder = new DualTrackLocalRecorder({
         sessionId,
         peerId: localPeerId,
@@ -546,8 +623,8 @@ export default function App() {
         qualityPreset: presetId,
         cameraStream: isoCameraStream,
         screenStream: firstScreen,
-        programStream: roleRef.current === 'host' ? compositorRef.current?.getStream() || null : null,
-        recordProgramMaster: roleRef.current === 'host' && useRtmpStore.getState().recordProgramMaster,
+        programStream: needProgramMaster ? compositorRef.current?.getStream() || null : null,
+        recordProgramMaster: needProgramMaster,
         audioBus: audioBusRef.current,
         onChunkSaved: (chunk: StoredChunk) => {
           setLocalChunksSaved((c) => c + 1);
@@ -680,7 +757,11 @@ export default function App() {
         },
       }
     );
-    mesh.setProgramReturnStream(compositor.getStream());
+    mesh.setProgramReturnStreamProvider(() => {
+      if (!compositorRef.current) return null;
+      compositorRef.current.setActive(true);
+      return compositorRef.current.getStream();
+    });
     meshRef.current = mesh;
 
     const signaling = new RoomSignalingService(localPeerId, {
@@ -776,9 +857,6 @@ export default function App() {
         irohTicket,
       };
       if (role === 'host') {
-        if (compositorRef.current) {
-          meshRef.current?.setProgramReturnStream(compositorRef.current.getStream());
-        }
         signalRef.current?.registerRoom(roomCode, safeName, safeRoom, profile);
       }
       signalRef.current?.announce({
@@ -805,21 +883,16 @@ export default function App() {
     void acquireMedia();
   }, [qualityPreset, rawStudioAudio]);
 
-  // 60fps Audio Meter + Exact Microsecond Recording Clock Loop
+  // 250ms Recording Clock (only active while recording — 0 idle wakeups)
   useEffect(() => {
-    let rafId = 0;
-    const tick = () => {
-      if (audioBusRef.current) {
-        setAudioLevelDb(audioBusRef.current.getAudioLevelDb());
-      }
-      if (recordingStateRef.current === 'recording') {
-        setElapsedUs(Math.max(0, Math.round((performance.now() - recStartPerfRef.current) * 1000)));
-      }
-      rafId = requestAnimationFrame(tick);
+    if (recordingState !== 'recording') return;
+    const updateClock = () => {
+      setElapsedUs(Math.max(0, Math.round((performance.now() - recStartPerfRef.current) * 1000)));
     };
-    rafId = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(rafId);
-  }, []);
+    updateClock();
+    const timer = setInterval(updateClock, 250);
+    return () => clearInterval(timer);
+  }, [recordingState]);
 
   const handleToggleMic = () => {
     const next = !micMuted;
@@ -881,6 +954,7 @@ export default function App() {
 
   const handleStartRtmp = () => {
     if (!compositorRef.current || !audioBusRef.current || !rtmpClientRef.current) return;
+    compositorRef.current.setActive(true);
     rtmpClientRef.current.start(
       compositorRef.current.getStream(),
       audioBusRef.current.getProgramMasterAudioTrack(),
@@ -1128,7 +1202,7 @@ export default function App() {
             displayName={displayName}
             onDisplayNameChange={setDisplayName}
             localSources={localSources}
-            localAudioDb={audioLevelDb}
+            getLocalAudioDb={getAudioLevelDb}
             micMuted={micMuted}
             cameraOff={cameraOff}
             onToggleMic={handleToggleMic}
@@ -1186,7 +1260,7 @@ export default function App() {
               audioBusRef.current?.playCalibrationChime();
               notify('Playing 440Hz / 880Hz headphone calibration chime.');
             }}
-            audioLevelDb={audioLevelDb}
+            getAudioLevelDb={getAudioLevelDb}
             darkMode={darkMode}
             onToggleTheme={() => setDarkMode((d) => !d)}
             runtime={runtime}
@@ -1208,7 +1282,7 @@ export default function App() {
             availableCameras={cameras}
             micMuted={micMuted}
             cameraOff={cameraOff}
-            audioLevelDb={audioLevelDb}
+            getAudioLevelDb={getAudioLevelDb}
             peers={peers}
             knocks={knocks}
             onAdmitKnock={handleAdmitKnock}

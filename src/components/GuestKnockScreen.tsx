@@ -22,7 +22,7 @@ interface GuestKnockScreenProps {
   displayName: string;
   onDisplayNameChange: (name: string) => void;
   localSources: MediaSourceItem[];
-  localAudioDb: number;
+  getLocalAudioDb: () => number;
   micMuted: boolean;
   cameraOff: boolean;
   onToggleMic: () => void;
@@ -40,7 +40,7 @@ export const GuestKnockScreen: React.FC<GuestKnockScreenProps> = ({
   displayName,
   onDisplayNameChange,
   localSources,
-  localAudioDb,
+  getLocalAudioDb,
   micMuted,
   cameraOff,
   onToggleMic,
@@ -165,7 +165,7 @@ export const GuestKnockScreen: React.FC<GuestKnockScreenProps> = ({
             <div className="text-[11px] font-mono uppercase text-slate-500 dark:text-[#8B95A5] mb-2">
               Local Mic Input Level (On-Device DSP Active)
             </div>
-            <AudioMeterBar db={localAudioDb} muted={micMuted} />
+            <AudioMeterBar getLevelDb={getLocalAudioDb} muted={micMuted} />
           </div>
         </div>
 

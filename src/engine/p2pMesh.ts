@@ -127,6 +127,7 @@ export class P2PStudioMesh {
   private audioBus: StudioAudioBus;
   private localSources: MediaSourceItem[] = [];
   private programReturnStream: MediaStream | null = null;
+  private programReturnProvider: (() => MediaStream | null) | null = null;
   private callbacks: P2PMeshCallbacks;
   private bundles = new Map<string, PeerConnectionBundle>();
 
@@ -165,6 +166,10 @@ export class P2PStudioMesh {
    * Host sets the live Program Compositor MediaStream to transmit as the single return feed
    * to every connected Guest.
    */
+  public setProgramReturnStreamProvider(provider: (() => MediaStream | null) | null): void {
+    this.programReturnProvider = provider;
+  }
+
   public setProgramReturnStream(stream: MediaStream | null): void {
     this.programReturnStream = stream;
     if (this.localRole !== 'host') return;
@@ -404,7 +409,8 @@ export class P2PStudioMesh {
     // Attach initial tracks according to Host-Star role
     if (this.localRole === 'host') {
       // Host sends 1 single live Program Return video stream + per-guest Mix-Minus audio
-      const progVideoTrack = this.programReturnStream?.getVideoTracks()[0];
+      const activeReturnStream = this.programReturnStream ?? this.programReturnProvider?.() ?? null;
+      const progVideoTrack = activeReturnStream?.getVideoTracks()[0];
       const mixMinusAudioTrack = this.audioBus.getMixMinusTrackForPeer(peerId);
       const returnContainer = new MediaStream();
       if (progVideoTrack) {

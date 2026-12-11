@@ -66,7 +66,7 @@ interface StudioStageViewProps {
   availableCameras: MediaDeviceInfo[];
   micMuted: boolean;
   cameraOff: boolean;
-  audioLevelDb: number;
+  getAudioLevelDb: () => number;
   peers: PeerNode[];
   knocks: KnockRequest[];
   onAdmitKnock: (knock: KnockRequest) => void;
@@ -115,7 +115,7 @@ export const StudioStageView: React.FC<StudioStageViewProps> = ({
   availableCameras,
   micMuted,
   cameraOff,
-  audioLevelDb,
+  getAudioLevelDb,
   peers,
   knocks,
   onAdmitKnock,
@@ -305,7 +305,7 @@ export const StudioStageView: React.FC<StudioStageViewProps> = ({
                 showBugEnabled={showBugEnabled}
                 isRecording={isRecording}
                 isLiveRtmp={isLiveRtmp}
-                localAudioDb={audioLevelDb}
+                getLocalAudioDb={getAudioLevelDb}
                 micMuted={micMuted}
               />
             )}

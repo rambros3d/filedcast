@@ -1,4 +1,5 @@
 import type { VideoEffectSettings } from '../core/types';
+import { isVideoEffectActive } from '../stores/useEffectsStore';
 
 /**
  * Per-Camera On-Device Video Enhancement Pipeline (Google Meet–style).
@@ -6,7 +7,8 @@ import type { VideoEffectSettings } from '../core/types';
  *  - Auto Low-Light Luminance Analyzer (samples every 500ms, smoothly lifts dark scenes)
  *  - Subtle Touch-Up Softening (blended soft-focus pass for natural studio polish)
  *  - Brightness, Contrast, Saturation, Color Warmth & Optional Studio Vignette
- *  - Instant Raw Bypass (Compare Original) with zero renegotiation
+ *  - Automatically pauses its 30fps canvas loop whenever paused, camera is off,
+ *    page is hidden, or effects are bypassed/natural.
  */
 export class VideoEffectPipeline {
   private sourceId: string;
@@ -20,9 +22,11 @@ export class VideoEffectPipeline {
   private onAutoLightUpdate?: (liftPct: number) => void;
 
   private running = false;
+  private paused = false;
   private timerId: ReturnType<typeof setInterval> | null = null;
   private lastSampleAt = 0;
   private smoothedAutoLift = 0; // 0..32 brightness boost %
+  private lastEmittedLift = 0;
 
   constructor(
     sourceId: string,
@@ -60,7 +64,7 @@ export class VideoEffectPipeline {
     this.sampleCtx = this.sampleCanvas.getContext('2d', { willReadFrequently: true })!;
 
     this.outputStream = this.canvas.captureStream(30);
-    this.start();
+    this.syncLoopState();
   }
 
   public getSourceId(): string {
@@ -71,24 +75,49 @@ export class VideoEffectPipeline {
     return this.outputStream;
   }
 
+  public setPaused(nextPaused: boolean): void {
+    if (this.paused === nextPaused) return;
+    this.paused = nextPaused;
+    this.syncLoopState();
+  }
+
   public updateSettings(next: VideoEffectSettings): void {
     this.settings = next;
     if (!next.autoLowLight || next.bypassRaw) {
       this.smoothedAutoLift = 0;
-      this.onAutoLightUpdate?.(0);
+      this.emitAutoLightLift(0);
     }
+    this.syncLoopState();
   }
 
   public setRawStream(rawStream: MediaStream): void {
     this.video.srcObject = rawStream;
-    void this.video.play().catch(() => {});
+    if (!this.paused && isVideoEffectActive(this.settings)) {
+      void this.video.play().catch(() => {});
+    }
+    this.syncLoopState();
   }
 
-  private start(): void {
-    if (this.running) return;
-    this.running = true;
-    // 30fps steady interval works even when tab is partially occluded
-    this.timerId = setInterval(() => this.renderFrame(), 33);
+  private emitAutoLightLift(liftPct: number): void {
+    if (this.lastEmittedLift === liftPct) return;
+    this.lastEmittedLift = liftPct;
+    this.onAutoLightUpdate?.(liftPct);
+  }
+
+  private syncLoopState(): void {
+    const shouldRun = !this.paused && isVideoEffectActive(this.settings);
+    if (shouldRun && !this.running) {
+      this.running = true;
+      void this.video.play().catch(() => {});
+      this.timerId = setInterval(() => this.renderFrame(), 33);
+    } else if (!shouldRun && this.running) {
+      this.running = false;
+      if (this.timerId) {
+        clearInterval(this.timerId);
+        this.timerId = null;
+      }
+      this.video.pause();
+    }
   }
 
   private measureAutoLowLight(): void {
@@ -99,7 +128,7 @@ export class VideoEffectPipeline {
     if (!this.settings.autoLowLight || this.settings.bypassRaw) {
       if (this.smoothedAutoLift !== 0) {
         this.smoothedAutoLift = 0;
-        this.onAutoLightUpdate?.(0);
+        this.emitAutoLightLift(0);
       }
       return;
     }
@@ -119,7 +148,7 @@ export class VideoEffectPipeline {
       const targetLift = Math.min(30, Math.round((deficit / 110) * 30));
       // Smoothly interpolate to avoid exposure pumping
       this.smoothedAutoLift = Math.round(this.smoothedAutoLift * 0.65 + targetLift * 0.35);
-      this.onAutoLightUpdate?.(this.smoothedAutoLift);
+      this.emitAutoLightLift(this.smoothedAutoLift);
     } catch {
       // Ignore cross-origin / unready frame
     }
@@ -127,6 +156,7 @@ export class VideoEffectPipeline {
 
   private renderFrame(): void {
     if (!this.running || this.video.readyState < 2) return;
+    if (typeof document !== 'undefined' && document.hidden) return;
 
     if (
       this.video.videoWidth > 0 &&
@@ -196,11 +226,13 @@ export class VideoEffectPipeline {
 
   public dispose(): void {
     this.running = false;
+    this.paused = true;
     if (this.timerId) {
       clearInterval(this.timerId);
       this.timerId = null;
     }
     this.outputStream.getTracks().forEach((t) => t.stop());
+    this.video.pause();
     this.video.srcObject = null;
   }
 }

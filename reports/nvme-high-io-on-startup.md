@@ -6,8 +6,8 @@
   - `gtk3-3.24.52-1.fc43`, `webkit2gtk4.1-2.54.1-1.fc43`
   - Includes the v0.1.1 Linux workaround in `src-tauri/src/lib.rs`
     (`WEBKIT_DISABLE_DMABUF_RENDERER=1` default on Linux)
-- **Report status:** Investigation only. No code fix was applied in this session
-  (stopped by request). Recommended fixes are listed in §7.
+- **Report status:** Fixes implemented (see §10). Re-measure on Fedora 43 RPM
+  build using the §7 / §9.5 harness to verify idle `wchar` reduction.
 
 ---
 
@@ -272,6 +272,118 @@ Also note: earlier runs used the local debug binary
 (`src-tauri/target/debug/fieldcast`, 202 MB) built against a placeholder
 `dist/index.html`. Those runs do not exercise the real UI and were discarded;
 all conclusions above are from the installed v0.1.1 RPM binary.
+
+---
+
+## 9. Investigation continuation — additional startup culprits & kernel accounting refinement
+
+A deeper code audit of the full startup path uncovered **two major continuous 30 fps canvas/MediaStream loops** that were missed or marked inactive in §3.4, plus an important Linux kernel accounting correction that narrows down the exact sink of the 4 KiB `wchar` writes.
+
+### 9.1 Missed Culprit #1 (High Impact): `ProgramCompositor` runs unconditionally from mount
+
+- **Location:** `src/App.tsx:616` (`new ProgramCompositor(1280, 720)`) → `src/engine/programCompositor.ts:56–57`:
+  ```ts
+  this.outputStream = this.canvas.captureStream(30);
+  this.timerId = setInterval(() => this.draw(), 33);
+  ```
+- **What actually happens at startup:**
+  - `ProgramCompositor` is constructed unconditionally on initial mount while the user is still on the Green Room (`view === 'greenroom'`) with zero guests, no recording, and no RTMP broadcast.
+  - Every **33 ms (30 fps)** it allocates/paints a **1280×720** offscreen 2D canvas (3.68 MB uncompressed RGBA/frame ≈ **110 MB/s** raw pixel throughput) and pushes frames into `canvas.captureStream(30)` (WebKitGTK/GStreamer video pipeline).
+  - It runs **even when camera permission is denied or camera is off** (`hasFrame === false` still fills charcoal, draws monogram circles, gradients, borders, and text 30 times per second forever).
+  - Notice how closely 1280×720×4 B × 30 fps (≈ 110.6 MB/s) matches the observed `wchar` bursts in §3.3 (`~6 s`: 108 MB/s; `~22 s`: 116 MB/s).
+
+### 9.2 Missed Culprit #2 (High Impact): `VideoEffectPipeline` IS active at startup by default
+
+- **Correction to §3.4:** The earlier table listed `src/engine/videoEffects.ts:91` as *"not proven active at idle"*. In reality, it **always runs on startup** whenever a webcam is available:
+  - `src/App.tsx:804–806` calls `acquireMedia()` on mount.
+  - `src/App.tsx:340–356` unconditionally creates `new VideoEffectPipeline('local-cam-1', rawStream, initSettings, ...)` as soon as `getUserMedia` returns a video track.
+  - `src/stores/useEffectsStore.ts:112–114` defaults `'local-cam-1'` to preset `'meet-auto'` (`autoLowLight: true`, `touchUp: 'subtle'`, `bypassRaw: false`).
+- **What runs every 33 ms from second 0:**
+  - A **second** 1280×720 offscreen `<canvas>` with its own `canvas.captureStream(30)` (`src/engine/videoEffects.ts:62, 91`).
+  - **Two full-frame filtered `drawImage()` passes per frame** (`src/engine/videoEffects.ts:163–175`): Pass 1 runs `brightness/contrast/saturate/sepia`; Pass 2 runs `blur(1.3px)` Portrait Touch-Up on CPU/Skia.
+  - Every **500 ms**, `measureAutoLowLight()` (`videoEffects.ts:108–122`) runs a synchronous `sampleCtx.getImageData(0, 0, 32, 18)` readback AND calls `setAutoLightLift('local-cam-1', liftPct)` unconditionally (`useEffectsStore.ts:148–154` spreads a new state object even when `liftPct` is unchanged).
+- **Chained double-pipeline effect:** Because `ProgramCompositor` subscribes to `localSources` (the `processedStream` from `VideoEffectPipeline`), WebKitGTK simultaneously pipelines:
+  `Webcam -> VideoEffectPipeline (2x filtered 720p @ 30fps) -> captureStream(30) -> GreenRoom <video> AND hidden ProgramCompositor <video> -> ProgramCompositor (720p @ 30fps) -> captureStream(30)`.
+
+### 9.3 Amplification of the 60 fps `App` audio-meter loop
+
+- `src/App.tsx:809–822` drives root `setAudioLevelDb()` at 60 fps, feeding **two** `AudioMeterBar` instances simultaneously in Green Room (`VideoTile` 16 segments + main meter 28 segments = **44 DOM nodes**).
+- Every segment in `src/components/AudioMeterBar.tsx:41` has `transition-colors duration-75`, causing continuous CSS transition ticks and WebKit layer repaints on top of React re-renders.
+- `src/engine/audioBus.ts:143` also runs a 30 Hz `setInterval(() => this.stepNoiseGate(), 33)` from startup, calling `AudioParam.setTargetAtTime()` 30 times/second even when idle.
+- Minor note on `src/engine/rtmpClient.ts:37`: `isStaticWebOnlyHost()` checks `.github.io` and `file:` but not `tauri:`, causing one harmless failed `fetch('/api/rtmp/status')` at Tauri startup (not continuous).
+- Startup `WebKitNetworkProcess` `write_bytes` (~49 KB in §3.2) matches the external Google Fonts `<link>` stylesheet/font cache fetch in `index.html:18–23`.
+
+### 9.4 Linux `/proc/<pid>/io` accounting correction (`mmap` vs `vfs_write`)
+
+- **Important correction to §1 / §4:** Direct CPU memory stores into an `mmap()`ed `/memfd:WebKitSharedMemory` buffer **do not** enter `vfs_write()` and **do not** increment `/proc/<pid>/io` `wchar` or `syscw`.
+- The observed counters (`wchar = 5.84 GB`, `syscw = 1,426,517`, exact average **4,091 bytes/write**, `write_bytes = 0`, `WebKitWebProcess rchar = 1.02 MB`, UI process `rchar` flat) mean `WebKitWebProcess` is issuing actual **4 KiB `write()` / `pwrite64()` / `writev()` syscalls** to a non-block-device fd — specifically either:
+  1. A `memfd` / `tmpfs` / SHM backing file written via `write()`/`pwrite()` while read via `mmap()` by the UI process or Wayland compositor (triggered continuously by `WEBKIT_DISABLE_DMABUF_RENDERER=1` software compositing + the two 30 fps `captureStream(30)` canvases + 60 fps repaints), **or**
+  2. A Unix socket / pipe / PipeWire / GStreamer stream fd whose reader is an external daemon (e.g., `pipewire` / compositor, explaining why neither UI nor Network process `rchar` grew).
+
+### 9.5 Next diagnostic commands (no `sudo`, bypasses `yama.ptrace_scope = 1`)
+
+To confirm the exact destination fd of those 4 KiB writes on the Fedora test machine:
+
+1. **Zero-`ptrace` fd offset check** (identifies any growing `memfd`/file fd immediately):
+   ```bash
+   WPID=$(pgrep -n WebKitWebProcess)
+   for f in /proc/$WPID/fdinfo/*; do
+     echo "$(basename $f) -> $(readlink /proc/$WPID/fd/$(basename $f)) | $(grep -E '^pos:' $f)"
+   done
+   ```
+   Run twice 2 seconds apart; any fd whose `pos:` jumps by tens of megabytes is the exact sink.
+
+2. **Parent-launched `strace -f` with fd path decoding** (permitted under `ptrace_scope = 1` because `strace` spawns the child):
+   ```bash
+   timeout 10 strace -f -y -e trace=write,writev,pwrite64 -s 0 /usr/bin/fieldcast 2>&1 \
+     | awk '/= 4096$/{print $1, $2}' | sort | uniq -c | sort -nr | head -20
+   ```
+   This prints the exact decoded path/socket/memfd receiving the `= 4096` byte writes within 10 seconds.
+
+3. **Isolate `WEBKIT_DISABLE_DMABUF_RENDERER=1` vs software SHM flag:**
+   Compare idle 20 s `wchar` delta with:
+   - Default (`WEBKIT_DISABLE_DMABUF_RENDERER=1`), vs.
+   - `WEBKIT_DISABLE_DMABUF_RENDERER=0 WEBKIT_DMABUF_RENDERER_FORCE_SHM=1 /usr/bin/fieldcast` (if stable on the NVIDIA Wayland driver).
+
+### 9.6 Updated priority order for fixes (once ready to implement)
+
+1. **Make `ProgramCompositor` strictly on-demand (lazy start/stop):** Only run its 30 fps `draw()` loop and `captureStream(30)` when the Host actually has at least one active consumer (connected Guest needing Program Return, Program Master recording active, or RTMP broadcast live) — **0 fps and 0 canvas work** in Green Room and solo idle Studio.
+2. **Make `VideoEffectPipeline` pass-through / demand-driven:** When preset is `'natural'` or `bypassRaw` is true (or when camera is off / tab hidden), bypass the 30 fps offscreen canvas completely and pass `rawStream` directly. Change the default startup preset or defer `VideoEffectPipeline` instantiation until effects are active, bail out in `setAutoLightLift` when `liftPct` is unchanged, and pause rendering when `document.hidden`.
+3. **Eliminate the 60 fps root React re-render loop:** Replace `App.tsx`'s `setAudioLevelDb` rAF loop with an imperative ref/subscriber inside `AudioMeterBar` (throttled to ~15 Hz, quantized to 1 dB, no CSS `transition-colors duration-75` on 44 meter cells, paused when muted or `document.hidden`), and move the recording clock to a 250 ms interval active **only** while `recordingState === 'recording'`.
+4. **Gate `StudioAudioBus` noise-gate timer (`audioBus.ts:143`):** Run `stepNoiseGate()` only when a mic is attached, unmuted, and noise reduction is enabled (stop timer on mute/bypass/idle).
+5. **Re-run the §7 + §9.5 measurement harness** to confirm idle `WebKitWebProcess` `wchar` drops from gigabytes to near-zero.
+
+---
+
+## 10. Fixes implemented
+
+All five root causes identified in §7 and §9 have been resolved:
+
+1. **On-demand `ProgramCompositor` (`src/engine/programCompositor.ts`, `src/engine/p2pMesh.ts`, `src/engine/mediaTransport.ts`, `src/engine/hybridTransport.ts`, `src/App.tsx`):**
+   - Removed unconditional `captureStream(30)` and `setInterval(..., 33)` from the `ProgramCompositor` constructor.
+   - Added `setActive(boolean)` lifecycle control that lazily starts/stops the 30 fps draw loop, creates `captureStream(30)` only when active, pauses and detaches hidden `<video>` sources on idle, and skips painting when `document.hidden` (unless recording or RTMP live).
+   - Wired a lazy `programReturnStreamProvider` on `P2PStudioMesh` / `HybridTransportCoordinator` so the compositor stays at **0 fps** during Green Room and solo idle Studio, and activates immediately on the first connected Guest, Program Master recording, or RTMP broadcast.
+
+2. **Pass-through default & lazy `VideoEffectPipeline` (`src/stores/useEffectsStore.ts`, `src/engine/videoEffects.ts`, `src/App.tsx`):**
+   - Changed the default camera preset from `'meet-auto'` to `'natural'` (`bypassRaw: true`) and exported `isVideoEffectActive()`.
+   - Startup cameras now pass the hardware `rawStream` straight through with **zero** offscreen 1280×720 canvas, **zero** dual-pass `blur()` filter, and **zero** `getImageData()` readback until a user enables an effect. Moving any effect slider/toggle automatically un-bypasses and lazily attaches `VideoEffectPipeline`; returning to `'natural'` or enabling Raw Bypass disposes it and restores direct pass-through.
+   - Added `setPaused(boolean)` (pauses when camera is off) and `document.hidden` guards, plus equality deduplication in `setAutoLightLift` and `onAutoLightUpdate` so unchanged brightness readings cause zero Zustand state churn.
+
+3. **Zero-re-render `AudioMeterBar` & recording-only clock (`src/components/AudioMeterBar.tsx`, `src/components/VideoTile.tsx`, `src/components/GreenRoomView.tsx`, `src/components/GuestKnockScreen.tsx`, `src/components/ProgramStageCanvas.tsx`, `src/components/StudioStageView.tsx`, `src/App.tsx`):**
+   - Removed the unconditional 60 fps `requestAnimationFrame` loop and root `audioLevelDb` React state from `App.tsx`.
+   - `AudioMeterBar` now polls `getLevelDb()` imperatively via DOM refs at 75 ms (~13 Hz), quantizes to 1 dB, mutates only changed segments/text (zero DOM writes in silence), removes continuous `transition-colors duration-75` animations from all meter cells, and pauses completely when `muted` or `document.hidden`.
+   - Moved the elapsed recording clock to a 250 ms `setInterval` active **only** while `recordingState === 'recording'`.
+
+4. **Gated `StudioAudioBus` noise-gate timer (`src/engine/audioBus.ts`):**
+   - Replaced the unconditional 30 Hz `setInterval(() => this.stepNoiseGate(), 33)` in `ensureContext()` with `syncNoiseGateTimer()`, running the gate ticker only while a microphone is attached, unmuted, not in Raw Bypass, and noise reduction is enabled.
+   - Deduplicated `noiseGateGain.gain.setTargetAtTime()` calls via `lastGateTarget` so steady-state silence/speech queues zero redundant `AudioParam` events.
+
+5. **Tauri static-host guard in `RtmpBridgeClient` (`src/engine/rtmpClient.ts`):**
+   - Extended `isStaticWebOnlyHost()` to detect `tauri:`, `tauri.localhost`, and `__TAURI_INTERNALS__`, preventing the doomed `/api/rtmp/status` startup fetch in desktop builds.
+
+### Next verification step on Fedora 43
+
+Rebuild the RPM (`npm run tauri:build`) and re-run the §7 `/proc/<pid>/io` sampling snippet to verify that idle `WebKitWebProcess` `wchar` stays near zero and `write_bytes` remains ~0.
 
 ---
 

@@ -91,6 +91,10 @@ export class HybridTransportCoordinator {
     this.irohLive.setProgramReturnStream(stream);
   }
 
+  public setProgramReturnStreamProvider(provider: (() => MediaStream | null) | null): void {
+    this.webrtc.setProgramReturnStreamProvider(provider);
+  }
+
   public syncLocalSources(sources: MediaSourceItem[]): void {
     this.webrtc.syncLocalSources(sources);
     this.irohLive.syncLocalSources(sources);

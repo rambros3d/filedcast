@@ -13,6 +13,7 @@ interface VideoTileProps {
   cameraOff?: boolean;
   recording?: boolean;
   audioLevelDb?: number;
+  getAudioLevelDb?: () => number;
   connectionLabel?: string;
   syncSummary?: string;
   featured?: boolean;
@@ -29,6 +30,7 @@ export const VideoTile: React.FC<VideoTileProps> = ({
   cameraOff = false,
   recording = false,
   audioLevelDb = -60,
+  getAudioLevelDb,
   connectionLabel,
   syncSummary,
   featured = false,
@@ -138,7 +140,7 @@ export const VideoTile: React.FC<VideoTileProps> = ({
           )}
         </div>
         {!isScreen && (
-          <AudioMeterBar db={audioLevelDb} muted={micMuted} compact />
+          <AudioMeterBar db={audioLevelDb} getLevelDb={getAudioLevelDb} muted={micMuted} compact />
         )}
       </div>
     </div>

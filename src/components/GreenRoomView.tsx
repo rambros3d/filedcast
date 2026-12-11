@@ -53,7 +53,7 @@ interface GreenRoomViewProps {
   onToggleCamera: () => void;
   onRetryDevices: () => void;
   onTestSpeakers: () => void;
-  audioLevelDb: number;
+  getAudioLevelDb: () => number;
   darkMode: boolean;
   onToggleTheme: () => void;
   runtime: RuntimeCapabilities;
@@ -88,7 +88,7 @@ export const GreenRoomView: React.FC<GreenRoomViewProps> = ({
   onToggleCamera,
   onRetryDevices,
   onTestSpeakers,
-  audioLevelDb,
+  getAudioLevelDb,
   darkMode,
   onToggleTheme,
   runtime,
@@ -140,7 +140,7 @@ export const GreenRoomView: React.FC<GreenRoomViewProps> = ({
               isLocal
               micMuted={micMuted}
               cameraOff={cameraOff || !activePreset.videoEnabled}
-              audioLevelDb={audioLevelDb}
+              getAudioLevelDb={getAudioLevelDb}
               featured
             />
           </div>
@@ -211,7 +211,7 @@ export const GreenRoomView: React.FC<GreenRoomViewProps> = ({
                 <span>Live Microphone Gain (Post-DSP)</span>
                 <span className="font-mono">Target peak: -12 dB to -6 dB</span>
               </div>
-              <AudioMeterBar db={audioLevelDb} muted={micMuted} />
+              <AudioMeterBar getLevelDb={getAudioLevelDb} muted={micMuted} />
             </div>
           </div>
         </div>

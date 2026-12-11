@@ -21,13 +21,16 @@ export interface ProgramCompositorState {
 }
 
 /**
- * Real-Time 1080p 30fps Program Broadcast Compositor:
+ * On-Demand Real-Time 30fps Program Broadcast Compositor:
  * Renders the active OBS-style scene (Owner-Paired Screen + Camera PiPs, Branded Slates,
- * Lower-Thirds, Scrolling Broadcast Ticker, Show Bug, and Cut/Fade transitions) onto a
- * 1920x1080 canvas, outputting a single MediaStream that feeds:
- *  1. The Host-Star Program Return Feed back to every Guest (1 video decode per guest!)
- *  2. Local 1080p Program Master recording in the Vault
- *  3. The RTMP Multistream Bridge
+ * Lower-Thirds, Scrolling Broadcast Ticker, Show Bug, and Cut/Fade transitions) onto an
+ * offscreen canvas ONLY when an active consumer exists:
+ *  1. Connected Guests needing the Host-Star Program Return Feed
+ *  2. Local Program Master recording in the Vault
+ *  3. Live RTMP Multistream Bridge
+ *
+ * When idle (Green Room or solo Studio with no recording/RTMP), the render loop stays
+ * stopped and hidden video elements stay paused — 0 fps and 0 captureStream overhead.
  */
 export class ProgramCompositor {
   private canvas: HTMLCanvasElement;
@@ -35,12 +38,13 @@ export class ProgramCompositor {
   private prevSnapshot: HTMLCanvasElement;
   private prevCtx: CanvasRenderingContext2D;
   private videoEls = new Map<string, HTMLVideoElement>();
-  private outputStream: MediaStream;
+  private outputStream: MediaStream | null = null;
   private state: ProgramCompositorState | null = null;
   private lastSceneId: string | null = null;
   private fadeStartMs = 0;
   private tickerOffsetPx = 0;
   private timerId: ReturnType<typeof setInterval> | null = null;
+  private active = false;
 
   constructor(width = 1280, height = 720) {
     this.canvas = document.createElement('canvas');
@@ -52,17 +56,55 @@ export class ProgramCompositor {
     this.prevSnapshot.width = width;
     this.prevSnapshot.height = height;
     this.prevCtx = this.prevSnapshot.getContext('2d', { alpha: false })!;
+  }
 
-    this.outputStream = this.canvas.captureStream(30);
-    this.timerId = setInterval(() => this.draw(), 33);
+  public isActive(): boolean {
+    return this.active;
+  }
+
+  /**
+   * Lazily starts or stops the 30fps canvas draw loop and hidden video playback.
+   * Keeps idle CPU, GPU, and WebKit shared-memory traffic at zero until needed.
+   */
+  public setActive(nextActive: boolean): void {
+    if (this.active === nextActive) return;
+    this.active = nextActive;
+
+    if (nextActive) {
+      if (!this.outputStream) {
+        this.outputStream = this.canvas.captureStream(30);
+      }
+      if (this.state) {
+        this.syncVideoElements(this.state.sources);
+      }
+      this.draw();
+      if (!this.timerId) {
+        this.timerId = setInterval(() => this.draw(), 33);
+      }
+    } else {
+      if (this.timerId) {
+        clearInterval(this.timerId);
+        this.timerId = null;
+      }
+      // Pause and detach hidden video decoders while compositor is idle
+      for (const el of this.videoEls.values()) {
+        el.pause();
+        el.srcObject = null;
+      }
+      this.videoEls.clear();
+    }
   }
 
   public getStream(): MediaStream {
+    if (!this.outputStream) {
+      this.outputStream = this.canvas.captureStream(30);
+    }
     return this.outputStream;
   }
 
   public updateState(next: ProgramCompositorState): void {
     if (
+      this.active &&
       this.lastSceneId &&
       this.lastSceneId !== next.scene.id &&
       next.transitionMode === 'fade'
@@ -73,13 +115,16 @@ export class ProgramCompositor {
     }
     this.lastSceneId = next.scene.id;
     this.state = next;
-    this.syncVideoElements(next.sources);
+    if (this.active) {
+      this.syncVideoElements(next.sources);
+    }
   }
 
   private syncVideoElements(sources: MediaSourceItem[]): void {
     const activeIds = new Set(sources.map((s) => s.sourceId));
     for (const [id, el] of this.videoEls.entries()) {
       if (!activeIds.has(id)) {
+        el.pause();
         el.srcObject = null;
         this.videoEls.delete(id);
       }
@@ -102,10 +147,21 @@ export class ProgramCompositor {
   }
 
   private draw(): void {
+    if (!this.active) return;
+    const st = this.state;
+    // Skip painting when tab/window is hidden unless actively recording or streaming RTMP
+    if (
+      typeof document !== 'undefined' &&
+      document.hidden &&
+      !st?.isRecording &&
+      !st?.isLive
+    ) {
+      return;
+    }
+
     const W = this.canvas.width;
     const H = this.canvas.height;
     const ctx = this.ctx;
-    const st = this.state;
 
     // Matte broadcast charcoal canvas
     ctx.fillStyle = '#0E1013';
@@ -381,14 +437,8 @@ export class ProgramCompositor {
   }
 
   public dispose(): void {
-    if (this.timerId) {
-      clearInterval(this.timerId);
-      this.timerId = null;
-    }
-    this.outputStream.getTracks().forEach((t) => t.stop());
-    for (const el of this.videoEls.values()) {
-      el.srcObject = null;
-    }
-    this.videoEls.clear();
+    this.setActive(false);
+    this.outputStream?.getTracks().forEach((t) => t.stop());
+    this.outputStream = null;
   }
 }

@@ -25,7 +25,7 @@ interface ProgramStageCanvasProps {
   showBugEnabled: boolean;
   isRecording: boolean;
   isLiveRtmp: boolean;
-  localAudioDb: number;
+  getLocalAudioDb: () => number;
   micMuted: boolean;
 }
 
@@ -34,9 +34,9 @@ const StageSlotVideo: React.FC<{
   fit: 'contain' | 'cover';
   isPip: boolean;
   pairedOwnerName?: string;
-  localAudioDb: number;
+  getLocalAudioDb: () => number;
   micMuted: boolean;
-}> = ({ source, fit, isPip, pairedOwnerName, localAudioDb, micMuted }) => {
+}> = ({ source, fit, isPip, pairedOwnerName, getLocalAudioDb, micMuted }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const hasLiveVideo = Boolean(
     source.stream &&
@@ -123,7 +123,7 @@ const StageSlotVideo: React.FC<{
         </div>
         {source.isLocal && source.kind === 'camera' && !isPip && (
           <div className="mt-1">
-            <AudioMeterBar db={localAudioDb} muted={micMuted} compact />
+            <AudioMeterBar getLevelDb={getLocalAudioDb} muted={micMuted} compact />
           </div>
         )}
       </div>
@@ -146,7 +146,7 @@ export const ProgramStageCanvas: React.FC<ProgramStageCanvasProps> = ({
   showBugEnabled,
   isRecording,
   isLiveRtmp,
-  localAudioDb,
+  getLocalAudioDb,
   micMuted,
 }) => {
   const guestReturnVideoRef = useRef<HTMLVideoElement | null>(null);
@@ -255,7 +255,7 @@ export const ProgramStageCanvas: React.FC<ProgramStageCanvasProps> = ({
                 source={src}
                 fit={src.kind === 'screen' ? 'contain' : 'cover'}
                 isPip={false}
-                localAudioDb={localAudioDb}
+                getLocalAudioDb={getLocalAudioDb}
                 micMuted={micMuted}
               />
             ))}
@@ -340,7 +340,7 @@ export const ProgramStageCanvas: React.FC<ProgramStageCanvasProps> = ({
                   fit={slot.fit}
                   isPip={slot.isPip}
                   pairedOwnerName={slot.pairedOwnerName}
-                  localAudioDb={localAudioDb}
+                  getLocalAudioDb={getLocalAudioDb}
                   micMuted={micMuted}
                 />
               </div>

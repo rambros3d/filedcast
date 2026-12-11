@@ -34,10 +34,20 @@ export class RtmpBridgeClient {
     this.callbacks = callbacks;
   }
 
+  private isTauriWebview(): boolean {
+    if (typeof window === 'undefined') return false;
+    const host = window.location.hostname.toLowerCase();
+    return (
+      window.location.protocol === 'tauri:' ||
+      host === 'tauri.localhost' ||
+      '__TAURI_INTERNALS__' in window
+    );
+  }
+
   private isStaticWebOnlyHost(): boolean {
     if (typeof window === 'undefined') return false;
     const host = window.location.hostname.toLowerCase();
-    return host.endsWith('.github.io') || window.location.protocol === 'file:';
+    return host.endsWith('.github.io') || window.location.protocol === 'file:' || this.isTauriWebview();
   }
 
   public async probeBridge(): Promise<boolean> {
@@ -45,7 +55,9 @@ export class RtmpBridgeClient {
       this.callbacks.onFfmpegAvailability(false);
       this.callbacks.onStatusChange(
         false,
-        'Static GitHub Pages mode: download the Fieldcast Desktop app (Win/Mac/Linux) or run the local bridge for RTMP multistreaming.'
+        this.isTauriWebview()
+          ? 'Desktop standalone mode: connect a local RTMP bridge server to stream externally, or record 1080p Program Master locally.'
+          : 'Static GitHub Pages mode: download the Fieldcast Desktop app (Win/Mac/Linux) or run the local bridge for RTMP multistreaming.'
       );
       return false;
     }

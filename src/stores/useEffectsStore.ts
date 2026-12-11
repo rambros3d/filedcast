@@ -76,13 +76,26 @@ export const VIDEO_PRESETS: Record<
   },
 };
 
-export function createDefaultVideoSettings(preset: VideoPresetId = 'meet-auto'): VideoEffectSettings {
+export function createDefaultVideoSettings(preset: VideoPresetId = 'natural'): VideoEffectSettings {
   return {
     preset,
     ...VIDEO_PRESETS[preset].values,
-    bypassRaw: false,
+    bypassRaw: preset === 'natural',
     applyToIso: false,
   };
+}
+
+export function isVideoEffectActive(s: VideoEffectSettings): boolean {
+  if (s.bypassRaw) return false;
+  return (
+    s.autoLowLight ||
+    s.touchUp !== 'off' ||
+    s.brightness !== 0 ||
+    s.contrast !== 0 ||
+    s.saturation !== 0 ||
+    s.warmth !== 0 ||
+    s.vignette
+  );
 }
 
 export const DEFAULT_AUDIO_EFFECTS: AudioEffectSettings = {
@@ -110,13 +123,13 @@ interface EffectsState {
 
 export const useEffectsStore = create<EffectsState>((set, get) => ({
   videoBySourceId: {
-    'local-cam-1': createDefaultVideoSettings('meet-auto'),
+    'local-cam-1': createDefaultVideoSettings('natural'),
   },
   autoLightLiftBySourceId: {},
   audio: DEFAULT_AUDIO_EFFECTS,
 
   getVideoSettings: (sourceId) =>
-    get().videoBySourceId[sourceId] || createDefaultVideoSettings('meet-auto'),
+    get().videoBySourceId[sourceId] || createDefaultVideoSettings('natural'),
 
   applyVideoPreset: (sourceId, preset) =>
     set((state) => {
@@ -136,22 +149,35 @@ export const useEffectsStore = create<EffectsState>((set, get) => ({
 
   updateVideoSettings: (sourceId, patch) =>
     set((state) => {
-      const current = state.videoBySourceId[sourceId] || createDefaultVideoSettings('meet-auto');
+      const current = state.videoBySourceId[sourceId] || createDefaultVideoSettings('natural');
+      const merged = { ...current, ...patch };
+      // If user moves any slider/toggle while previously in natural bypass, un-bypass automatically
+      const explicitBypass = typeof patch.bypassRaw === 'boolean';
+      const nextBypass = explicitBypass
+        ? merged.bypassRaw
+        : isVideoEffectActive({ ...merged, bypassRaw: false })
+        ? false
+        : merged.bypassRaw;
       return {
         videoBySourceId: {
           ...state.videoBySourceId,
-          [sourceId]: { ...current, ...patch },
+          [sourceId]: { ...merged, bypassRaw: nextBypass },
         },
       };
     }),
 
   setAutoLightLift: (sourceId, liftPct) =>
-    set((state) => ({
-      autoLightLiftBySourceId: {
-        ...state.autoLightLiftBySourceId,
-        [sourceId]: liftPct,
-      },
-    })),
+    set((state) => {
+      if (state.autoLightLiftBySourceId[sourceId] === liftPct) {
+        return state;
+      }
+      return {
+        autoLightLiftBySourceId: {
+          ...state.autoLightLiftBySourceId,
+          [sourceId]: liftPct,
+        },
+      };
+    }),
 
   updateAudioEffects: (patch) =>
     set((state) => ({

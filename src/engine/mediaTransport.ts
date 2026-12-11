@@ -68,6 +68,10 @@ export class WebRtcTransportAdapter implements MediaTransportAdapter {
     this.mesh.setProgramReturnStream(stream);
   }
 
+  public setProgramReturnStreamProvider(provider: (() => MediaStream | null) | null): void {
+    this.mesh.setProgramReturnStreamProvider(provider);
+  }
+
   public syncLocalSources(sources: MediaSourceItem[]): void {
     this.mesh.syncLocalSources(sources);
   }

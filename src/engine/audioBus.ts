@@ -53,6 +53,8 @@ export class StudioAudioBus {
   private gateData = new Float32Array(512);
   private effects: AudioEffectSettings = DEFAULT_AUDIO_EFFECTS;
   private mixSoundboardIntoRecording = false;
+  private micMuted = false;
+  private lastGateTarget: number | null = null;
   private gateTimer: ReturnType<typeof setInterval> | null = null;
 
   public ensureContext(): AudioContext {
@@ -138,9 +140,6 @@ export class StudioAudioBus {
       this.padBus.connect(this.programMixDest);
 
       this.applyEffects(this.effects);
-
-      // Adaptive smooth noise gate ticker (30Hz)
-      this.gateTimer = setInterval(() => this.stepNoiseGate(), 33);
     }
 
     if (this.ctx.state === 'suspended') {
@@ -149,10 +148,37 @@ export class StudioAudioBus {
     return this.ctx;
   }
 
+  private syncNoiseGateTimer(): void {
+    const shouldRun = Boolean(
+      this.ctx &&
+        this.micSource &&
+        !this.micMuted &&
+        !this.effects.rawBypass &&
+        this.effects.noiseReduction !== 'off'
+    );
+
+    if (shouldRun) {
+      if (!this.gateTimer) {
+        // Adaptive smooth noise gate ticker (30Hz) — only active while mic is live and gate is enabled
+        this.gateTimer = setInterval(() => this.stepNoiseGate(), 33);
+      }
+      return;
+    }
+
+    if (this.gateTimer) {
+      clearInterval(this.gateTimer);
+      this.gateTimer = null;
+    }
+    if (this.ctx && this.noiseGateGain && this.lastGateTarget !== 1) {
+      this.noiseGateGain.gain.setTargetAtTime(1, this.ctx.currentTime, 0.02);
+      this.lastGateTarget = 1;
+    }
+  }
+
   private stepNoiseGate(): void {
     if (!this.ctx || !this.gateAnalyser || !this.noiseGateGain) return;
-    if (this.effects.rawBypass || this.effects.noiseReduction === 'off') {
-      this.noiseGateGain.gain.setTargetAtTime(1, this.ctx.currentTime, 0.02);
+    if (this.micMuted || !this.micSource || this.effects.rawBypass || this.effects.noiseReduction === 'off') {
+      this.syncNoiseGateTimer();
       return;
     }
 
@@ -171,8 +197,11 @@ export class StudioAudioBus {
 
     const floorGain = this.effects.noiseReduction === 'strong' ? 0.04 : 0.18;
     const target = db >= threshold ? 1 : floorGain;
+    if (target === this.lastGateTarget) return;
+
     const tc = target === 1 ? 0.012 : 0.14; // fast open, smooth gentle close
     this.noiseGateGain.gain.setTargetAtTime(target, this.ctx.currentTime, tc);
+    this.lastGateTarget = target;
   }
 
   public applyEffects(next: AudioEffectSettings): void {
@@ -186,7 +215,7 @@ export class StudioAudioBus {
       this.presenceEq.gain.setTargetAtTime(0, now, 0.02);
       this.compressor.ratio.setTargetAtTime(1, now, 0.02);
       this.compressor.threshold.setTargetAtTime(0, now, 0.02);
-      this.noiseGateGain?.gain.setTargetAtTime(1, now, 0.02);
+      this.syncNoiseGateTimer();
       return;
     }
 
@@ -195,6 +224,7 @@ export class StudioAudioBus {
     this.presenceEq.gain.setTargetAtTime(next.voiceClarityEq ? 2.6 : 0, now, 0.02);
     this.compressor.ratio.setTargetAtTime(next.autoLevelCompressor ? 3.5 : 1, now, 0.02);
     this.compressor.threshold.setTargetAtTime(next.autoLevelCompressor ? -18 : 0, now, 0.02);
+    this.syncNoiseGateTimer();
   }
 
   public attachMicrophone(stream: MediaStream | null): void {
@@ -208,16 +238,22 @@ export class StudioAudioBus {
       this.micSource = null;
     }
 
-    if (!stream || stream.getAudioTracks().length === 0) return;
+    if (!stream || stream.getAudioTracks().length === 0) {
+      this.syncNoiseGateTimer();
+      return;
+    }
     const audioOnly = new MediaStream(stream.getAudioTracks());
     this.micSource = ctx.createMediaStreamSource(audioOnly);
     this.micSource.connect(this.rawMicTap!);
+    this.syncNoiseGateTimer();
   }
 
   public setMicMuted(muted: boolean): void {
+    this.micMuted = muted;
     if (this.micMuteGain && this.ctx) {
       this.micMuteGain.gain.setTargetAtTime(muted ? 0 : 1, this.ctx.currentTime, 0.015);
     }
+    this.syncNoiseGateTimer();
   }
 
   public setMixSoundboardIntoRecording(mix: boolean): void {
@@ -504,6 +540,8 @@ export class StudioAudioBus {
       clearInterval(this.gateTimer);
       this.gateTimer = null;
     }
+    this.micSource = null;
+    this.lastGateTarget = null;
     for (const id of Array.from(this.remoteInputs.keys())) {
       this.unregisterRemotePeerAudio(id);
     }
