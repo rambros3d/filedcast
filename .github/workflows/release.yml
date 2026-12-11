@@ -171,7 +171,10 @@ jobs:
           npx @tauri-apps/cli@2 icon src-tauri/icons/icon.png
           npx @tauri-apps/cli@2 android init --ci
 
-      - name: Configure optional Android release keystore
+      - name: Build Android APK and AAB
+        run: npx @tauri-apps/cli@2 android build --apk --aab
+
+      - name: Sign Android release artifacts
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -179,25 +182,35 @@ jobs:
           KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           if [ -z "$KEYSTORE_B64" ]; then
-            echo "No Android keystore secret configured; skipping."
+            echo "No Android keystore secret configured; artifacts will stay unsigned."
             exit 0
           fi
-          echo "$KEYSTORE_B64" | base64 --decode > src-tauri/gen/android/upload-keystore.jks
-          cat <<EOF > src-tauri/gen/android/keystore.properties
-          storeFile=upload-keystore.jks
-          storePassword=${KEYSTORE_PASS}
-          keyAlias=${KEY_ALIAS}
-          keyPassword=${KEY_PASS}
-          EOF
-
-      - name: Build Android APK and AAB
-        run: npx @tauri-apps/cli@2 android build --apk --aab
+          echo "$KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/upload-keystore.jks"
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
+          shopt -s globstar nullglob
+          for apk in src-tauri/gen/android/app/build/outputs/apk/**/*.apk; do
+            "$APKSIGNER" sign \
+              --ks "$RUNNER_TEMP/upload-keystore.jks" --ks-key-alias "$KEY_ALIAS" \
+              --ks-pass pass:"$KEYSTORE_PASS" --key-pass pass:"$KEY_PASS" \
+              --in "$apk" --out "$apk.signed"
+            mv "$apk.signed" "$apk"
+            echo "Signed $apk"
+          done
+          for aab in src-tauri/gen/android/app/build/outputs/bundle/**/*.aab; do
+            jarsigner -keystore "$RUNNER_TEMP/upload-keystore.jks" -storepass "$KEYSTORE_PASS" \
+              -keypass "$KEY_PASS" -sigalg SHA256withRSA -digestalg SHA-256 "$aab" "$KEY_ALIAS"
+            echo "Signed $aab"
+          done
 
       - name: Collect Android release artifacts
         run: |
           mkdir -p android-release
           find src-tauri/gen/android/app/build/outputs/apk -type f -name "*.apk" -exec cp {} android-release/ \;
           find src-tauri/gen/android/app/build/outputs/bundle -type f -name "*.aab" -exec cp {} android-release/ \;
+          for f in android-release/*.apk; do
+            [ -e "$f" ] || continue
+            mv "$f" "${f/-unsigned/}"
+          done
           ls -la android-release
 
       - name: Upload Android APK & AAB to GitHub Release
