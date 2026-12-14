@@ -28,6 +28,7 @@ import type {
   RuntimeCapabilities,
 } from '../core/types';
 import { isStaticHostWithoutRelay } from '../engine/roomSignaling';
+import type { IrohSignalStatusSnapshot } from '../engine/irohWasmSignaling';
 import { useNetworkStore } from '../stores/useNetworkStore';
 
 interface ConnectPeerModalProps {
@@ -39,8 +40,10 @@ interface ConnectPeerModalProps {
   lanBeaconConnected: boolean;
   lanPeers: LanAnnouncement[];
   irohTicket: string | null;
+  irohSignalStatus?: IrohSignalStatusSnapshot;
   onJoinLanPeer: (peer: LanAnnouncement) => Promise<void>;
   onKnockRoomCode: (code: string) => void;
+  onKnockViaIrohTicket?: (ticket: string, roomCode?: string) => Promise<void>;
   onCreateOffer: () => Promise<{ tempPeerId: string; ticket: string }>;
   onAcceptOffer: (
     offerTicket: string
@@ -65,8 +68,10 @@ export const ConnectPeerModal: React.FC<ConnectPeerModalProps> = ({
   lanBeaconConnected,
   lanPeers,
   irohTicket,
+  irohSignalStatus,
   onJoinLanPeer,
   onKnockRoomCode,
+  onKnockViaIrohTicket,
   onCreateOffer,
   onAcceptOffer,
   onCompleteAnswer,
@@ -133,16 +138,25 @@ export const ConnectPeerModal: React.FC<ConnectPeerModalProps> = ({
     setLanPortDraft(String(embeddedLanPort));
   }, [embeddedLanPort]);
 
+  const browserIrohTicket = !isDesktop ? irohSignalStatus?.ticket || '' : '';
+  const effectiveIrohTicket = isDesktop
+    ? irohTicket || irohStatus?.ticket || ''
+    : browserIrohTicket;
+
   // Desktop NEVER emits a hardcoded public GitHub Pages URL.
-  // It advertises the embedded Rust LAN server URL (`http://<lan-ip>:<port>/?join=<ROOM>`)
-  // when active, or remains empty so users rely on Iroh 1-Step or Offline Tickets.
+  // Browser deployments embed `?iroh=<TICKET>&room=<ROOM>` when Iroh WASM signaling is ready
+  // so static GitHub Pages works 100% serverlessly with 1-click pairing -> WebRTC media.
   const inviteUrl =
     typeof window !== 'undefined'
       ? isDesktop
         ? lanServerStatus?.running && lanServerStatus.httpUrl
           ? `${lanServerStatus.httpUrl}/?join=${encodeURIComponent(roomCode)}`
           : ''
-        : `${window.location.origin}${window.location.pathname}?join=${encodeURIComponent(roomCode)}`
+        : browserIrohTicket
+          ? `${window.location.origin}${window.location.pathname}?iroh=${encodeURIComponent(
+              browserIrohTicket
+            )}&room=${encodeURIComponent(roomCode)}`
+          : `${window.location.origin}${window.location.pathname}?join=${encodeURIComponent(roomCode)}`
       : '';
 
   const [inviteQrUrl, setInviteQrUrl] = useState('');
@@ -162,8 +176,6 @@ export const ConnectPeerModal: React.FC<ConnectPeerModalProps> = ({
   const [copiedField, setCopiedField] = useState<
     'link' | 'iroh' | 'offer' | 'answer' | null
   >(null);
-
-  const effectiveIrohTicket = irohTicket || irohStatus?.ticket || '';
 
   useEffect(() => {
     setTicketRole(role);
@@ -353,11 +365,18 @@ export const ConnectPeerModal: React.FC<ConnectPeerModalProps> = ({
   };
 
   const handleDialIrohTicket = async () => {
-    if (!incomingIrohTicket.trim() || !onConnectIrohTicket) return;
+    const cleaned = incomingIrohTicket.trim();
+    if (!cleaned) return;
     setError(null);
     setBusy(true);
     try {
-      await onConnectIrohTicket(incomingIrohTicket.trim());
+      if (!isDesktop && onKnockViaIrohTicket) {
+        await onKnockViaIrohTicket(cleaned);
+      } else if (onConnectIrohTicket) {
+        await onConnectIrohTicket(cleaned);
+      } else if (onKnockViaIrohTicket) {
+        await onKnockViaIrohTicket(cleaned);
+      }
       setIncomingIrohTicket('');
       onClose();
     } catch (err) {
@@ -501,7 +520,7 @@ export const ConnectPeerModal: React.FC<ConnectPeerModalProps> = ({
               }`}
             >
               <QrCode className="w-3.5 h-3.5" />
-              <span>{isDesktop ? 'Iroh 1-Step & Tickets' : 'Offline Ticket Fallback'}</span>
+              <span>Iroh 1-Step &amp; Offline Tickets</span>
             </button>
           </div>
         </div>
@@ -670,11 +689,21 @@ export const ConnectPeerModal: React.FC<ConnectPeerModalProps> = ({
             )}
           </div>
 
-          {staticNoRelay && !isDesktop && (
+          {!isDesktop && irohSignalStatus?.state === 'ready' && (
+            <div className="p-3 rounded-lg border border-emerald-500/30 bg-emerald-500/10 text-[11px] text-emerald-900 dark:text-emerald-200 leading-relaxed">
+              <strong>Serverless Browser Pairing Active:</strong> Iroh WASM connected via encrypted{' '}
+              <span className="font-mono">{irohSignalStatus.relayUrl || 'public n0 relay'}</span>.
+              Share the 1-click invite link below — once admitted, live video and audio stream
+              directly over WebRTC.
+            </div>
+          )}
+
+          {staticNoRelay && !isDesktop && irohSignalStatus?.state !== 'ready' && (
             <div className="p-3 rounded-lg border border-amber-500/30 bg-amber-500/10 text-[11px] text-amber-800 dark:text-amber-200 leading-relaxed">
-              Static hosting detected (no WebSocket signaling relay configured). Use{' '}
-              <strong>Offline Ticket Fallback</strong> for zero-server P2P, or enter a custom
-              LAN/self-hosted relay URL in <strong>Network</strong> above.
+              {irohSignalStatus?.state === 'loading'
+                ? 'Connecting in-browser Iroh WASM pairing node to the public n0 relay...'
+                : irohSignalStatus?.error ||
+                  'Static hosting detected (no WebSocket signaling relay configured). Use Iroh 1-Step or Offline Tickets for zero-server P2P.'}
             </div>
           )}
 
@@ -954,24 +983,31 @@ export const ConnectPeerModal: React.FC<ConnectPeerModalProps> = ({
           {/* TAB 2: IROH 1-STEP QUIC TICKETS + OFFLINE WEBRTC FALLBACK */}
           {tab === 'ticket' && (
             <div className="space-y-5">
-              {/* SECTION A: NATIVE 1-STEP IROH QUIC TICKET */}
-              {isDesktop && (
+              {/* SECTION A: 1-STEP IROH PAIRING (NATIVE QUIC ON DESKTOP / WASM->WEBRTC IN BROWSER) */}
+              {(isDesktop || irohSignalStatus?.state === 'ready' || Boolean(onKnockViaIrohTicket)) && (
                 <div className="p-4 rounded-lg border border-emerald-500/30 bg-emerald-500/5 space-y-3">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
-                      {networkPosture === 'lan-only' ? (
+                      {isDesktop && networkPosture === 'lan-only' ? (
                         <Zap className="w-4 h-4 text-[#16A34A] shrink-0" />
                       ) : (
                         <Globe className="w-4 h-4 text-[#16A34A] shrink-0" />
                       )}
                       <div>
                         <p className="text-xs font-semibold text-slate-900 dark:text-[#F2F4F8]">
-                          1-Step Iroh QUIC Invite (Zero Answer Ticket)
+                          {isDesktop
+                            ? '1-Step Iroh QUIC Invite (Zero Answer Ticket)'
+                            : '1-Step Serverless Browser Pairing (Iroh WASM -> WebRTC)'}
                         </p>
                         <p className="text-[11px] text-slate-600 dark:text-[#8B95A5]">
-                          {networkPosture === 'lan-only'
-                            ? 'Direct LAN QUIC ticket. Switch Posture to Iroh WAN above for cross-network internet invites.'
-                            : 'Includes encrypted relay + NAT hole-punching routes. Works over any network with zero Fieldcast servers.'}
+                          {isDesktop
+                            ? networkPosture === 'lan-only'
+                              ? 'Direct LAN QUIC ticket. Switch Posture to Iroh WAN above for cross-network internet invites.'
+                              : 'Includes encrypted relay + NAT hole-punching routes. Works with both Desktop and Browser guests.'
+                            : irohSignalStatus?.state === 'ready'
+                              ? 'Pairs over the encrypted public n0 Iroh relay with zero servers, then upgrades live video/audio to WebRTC.'
+                              : irohSignalStatus?.error ||
+                                'Compile the Iroh WASM module (built automatically on GitHub Pages) to enable 1-step serverless browser tickets.'}
                         </p>
                       </div>
                     </div>
@@ -999,7 +1035,7 @@ export const ConnectPeerModal: React.FC<ConnectPeerModalProps> = ({
                             className="w-32 h-32 object-contain"
                           />
                           <span className="text-[10px] font-mono text-slate-600 mt-1">
-                            1-Step QUIC QR
+                            1-Step Iroh QR
                           </span>
                         </div>
                       )}
@@ -1039,7 +1075,7 @@ export const ConnectPeerModal: React.FC<ConnectPeerModalProps> = ({
                   )}
 
                   {/* Guest 1-Step Dial Input */}
-                  {onConnectIrohTicket && (
+                  {(onConnectIrohTicket || onKnockViaIrohTicket) && (
                     <div className="pt-3 border-t border-emerald-500/20 space-y-2">
                       <label
                         htmlFor="fc-iroh-ticket-input"
@@ -1062,7 +1098,7 @@ export const ConnectPeerModal: React.FC<ConnectPeerModalProps> = ({
                           onClick={() => void handleDialIrohTicket()}
                           className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-md bg-slate-900 dark:bg-[#F2F4F8] text-white dark:text-[#0E1013] whitespace-nowrap disabled:opacity-40 cursor-pointer"
                         >
-                          <span>Connect via Iroh</span>
+                          <span>{isDesktop ? 'Connect via Iroh' : 'Knock via Iroh'}</span>
                           <ArrowRight className="w-3.5 h-3.5" />
                         </button>
                       </div>

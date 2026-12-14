@@ -240,6 +240,13 @@ export class ProgramCompositor {
       ctx.roundRect(x, y, w, h, radius);
       ctx.clip();
 
+      if (src.videoBlanked) {
+        ctx.fillStyle = '#0B0D11';
+        ctx.fillRect(x, y, w, h);
+        ctx.restore();
+        continue;
+      }
+
       ctx.fillStyle = '#14171D';
       ctx.fillRect(x, y, w, h);
 

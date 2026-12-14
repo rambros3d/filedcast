@@ -223,6 +223,20 @@ async fn iroh_stop_session(
 }
 
 #[tauri::command]
+async fn iroh_send_signal(
+    app: AppHandle,
+    state: State<'_, IrohNodeManager>,
+    target_peer_id: String,
+    target_ticket: Option<String>,
+    room_code: String,
+    envelope_json: String,
+) -> Result<bool, String> {
+    state
+        .send_signal(app, target_peer_id, target_ticket, room_code, envelope_json)
+        .await
+}
+
+#[tauri::command]
 fn reset_media_permissions(app: AppHandle) -> Result<bool, String> {
     if let Some(window) = app.get_webview_window("main") {
         linux_media::reset_media_permissions(window.as_ref())
@@ -285,6 +299,7 @@ pub fn run() {
             iroh_disconnect_peer,
             iroh_gossip_broadcast,
             iroh_sync_iso_blob,
+            iroh_send_signal,
             iroh_stop_session,
             reset_media_permissions
         ])

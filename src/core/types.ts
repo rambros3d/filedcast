@@ -84,6 +84,7 @@ export interface MediaSourceItem {
   deviceId?: string;
   muted?: boolean;
   cameraOff?: boolean;
+  videoBlanked?: boolean;
 }
 
 export interface RemoteSourceDescriptor {

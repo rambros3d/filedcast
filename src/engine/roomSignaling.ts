@@ -6,6 +6,7 @@ import type {
   PeerRole,
   RuntimeMode,
 } from '../core/types';
+import type { IrohSignalBridge } from './irohWasmSignaling';
 
 export interface LanSignalMessage {
   fromPeerId: string;
@@ -106,10 +107,105 @@ export class RoomSignalingService {
   private wsRetryCount = 0;
   private closed = false;
   private customRelayUrl: string | null = null;
+  private irohBridge: IrohSignalBridge | null = null;
+  private irohPairedPeerIds = new Set<string>();
+  private activeIrohHostTicket: string | null = null;
 
   constructor(localPeerId: string, callbacks: RoomSignalingCallbacks) {
     this.localPeerId = localPeerId;
     this.callbacks = callbacks;
+  }
+
+  public attachIrohBridge(bridge: IrohSignalBridge): void {
+    this.irohBridge = bridge;
+  }
+
+  public isPeerViaIroh(peerId: string): boolean {
+    return this.irohPairedPeerIds.has(peerId);
+  }
+
+  public handleIrohEnvelope(
+    fromPeerId: string,
+    roomCode: string,
+    msg: Record<string, unknown>
+  ): void {
+    if (!msg || typeof msg.type !== 'string') return;
+    if (fromPeerId) {
+      this.irohPairedPeerIds.add(fromPeerId);
+    }
+
+    if (msg.type === 'iroh:knock' && this.hostedRoom) {
+      const code = String(msg.roomCode || roomCode || '').toUpperCase();
+      if (
+        (code === this.hostedRoom.roomCode || !code || code === 'IROH') &&
+        fromPeerId !== this.localPeerId
+      ) {
+        const displayName = String(msg.displayName || 'Guest');
+        const sourceSummary = String(msg.sourceSummary || '1 Camera');
+        const guestRuntimeMode = parseRuntimeMode(msg.runtimeMode);
+        const guestProtocols = parseProtocols(msg.supportedProtocols);
+        const guestTicket = typeof msg.irohTicket === 'string' ? msg.irohTicket : undefined;
+        if (guestTicket) {
+          this.irohBridge?.rememberPeerTicket(fromPeerId, guestTicket);
+        }
+
+        void this.irohBridge?.sendToPeer(fromPeerId, this.hostedRoom.roomCode, {
+          type: 'iroh:waiting',
+          roomCode: this.hostedRoom.roomCode,
+          hostName: this.hostedRoom.hostName,
+          roomTitle: this.hostedRoom.roomTitle,
+        });
+
+        this.callbacks.onKnockReceived({
+          peerId: fromPeerId,
+          roomCode: this.hostedRoom.roomCode,
+          displayName,
+          sourceSummary,
+          requestedAt: Date.now(),
+          runtimeMode: guestRuntimeMode,
+          supportedProtocols: guestProtocols,
+          irohTicket: guestTicket,
+        });
+      }
+    } else if (msg.type === 'iroh:waiting') {
+      this.callbacks.onRoomWaiting({
+        roomCode: String(msg.roomCode || roomCode || ''),
+        hostName: String(msg.hostName || 'Host'),
+        roomTitle: String(msg.roomTitle || 'Fieldcast Studio'),
+      });
+    } else if (msg.type === 'iroh:admitted') {
+      const hostPeerId = String(msg.hostPeerId || fromPeerId || '');
+      if (hostPeerId) {
+        this.irohPairedPeerIds.add(hostPeerId);
+        if (this.activeIrohHostTicket) {
+          this.irohBridge?.rememberPeerTicket(hostPeerId, this.activeIrohHostTicket);
+        }
+      }
+      this.callbacks.onRoomAdmitted({
+        roomCode: String(msg.roomCode || roomCode || ''),
+        hostPeerId,
+        hostName: String(msg.hostName || 'Host'),
+        roomTitle: String(msg.roomTitle || 'Fieldcast Studio'),
+        hostRuntimeMode: parseRuntimeMode(msg.hostRuntimeMode),
+        hostSupportedProtocols: parseProtocols(msg.hostSupportedProtocols),
+        hostIrohTicket:
+          typeof msg.hostIrohTicket === 'string'
+            ? msg.hostIrohTicket
+            : this.activeIrohHostTicket || undefined,
+      });
+    } else if (msg.type === 'iroh:declined') {
+      this.callbacks.onRoomDeclined({
+        roomCode: String(msg.roomCode || roomCode || ''),
+        reason: String(msg.reason || 'Host declined the join request.'),
+      });
+    } else if (msg.type === 'iroh:signal') {
+      this.callbacks.onSignalReceived({
+        fromPeerId: String(msg.fromPeerId || fromPeerId),
+        displayName: String(msg.displayName || 'Peer'),
+        role: msg.role === 'host' ? 'host' : 'guest',
+        payload: msg.payload,
+      });
+    }
   }
 
   public start(initialRelayUrl?: string | null): void {
@@ -542,8 +638,42 @@ export class RoomSignalingService {
     }
   }
 
+  public async knockRoomViaIroh(
+    targetTicket: string,
+    roomCode: string,
+    displayName: string,
+    sourceSummary: string,
+    profile?: { runtimeMode?: RuntimeMode; supportedProtocols?: MediaProtocol[]; irohTicket?: string }
+  ): Promise<boolean> {
+    if (!this.irohBridge) return false;
+    const normalized = (roomCode || 'IROH').trim().toUpperCase();
+    this.activeIrohHostTicket = targetTicket.trim();
+    return this.irohBridge.sendToTicket(targetTicket.trim(), '', normalized, {
+      type: 'iroh:knock',
+      roomCode: normalized,
+      peerId: this.localPeerId,
+      displayName,
+      sourceSummary,
+      runtimeMode: profile?.runtimeMode,
+      supportedProtocols: profile?.supportedProtocols,
+      irohTicket: profile?.irohTicket,
+    });
+  }
+
   public admitGuest(roomCode: string, guestPeerId: string): void {
     const normalized = roomCode.trim().toUpperCase();
+    if (this.irohPairedPeerIds.has(guestPeerId) && this.irohBridge && this.hostedRoom) {
+      void this.irohBridge.sendToPeer(guestPeerId, normalized, {
+        type: 'iroh:admitted',
+        roomCode: normalized,
+        hostPeerId: this.localPeerId,
+        hostName: this.hostedRoom.hostName,
+        roomTitle: this.hostedRoom.roomTitle,
+        hostRuntimeMode: this.hostedRoom.runtimeMode,
+        hostSupportedProtocols: this.hostedRoom.supportedProtocols,
+        hostIrohTicket: this.hostedRoom.irohTicket,
+      });
+    }
     this.sendWs({
       type: 'room:admit',
       roomCode: normalized,
@@ -566,6 +696,13 @@ export class RoomSignalingService {
 
   public declineGuest(roomCode: string, guestPeerId: string, reason?: string): void {
     const normalized = roomCode.trim().toUpperCase();
+    if (this.irohPairedPeerIds.has(guestPeerId) && this.irohBridge) {
+      void this.irohBridge.sendToPeer(guestPeerId, normalized, {
+        type: 'iroh:declined',
+        roomCode: normalized,
+        reason: reason || 'Host declined the join request.',
+      });
+    }
     this.sendWs({
       type: 'room:decline',
       roomCode: normalized,
@@ -615,6 +752,22 @@ export class RoomSignalingService {
     role: PeerRole,
     payload: unknown
   ): void {
+    // Route over encrypted Iroh signaling channel if this peer paired via Iroh WASM / Native Iroh
+    if (this.irohPairedPeerIds.has(targetPeerId) && this.irohBridge) {
+      void this.irohBridge.sendToPeer(
+        targetPeerId,
+        this.hostedRoom?.roomCode || this.currentAnnouncement?.roomCode || 'IROH',
+        {
+          type: 'iroh:signal',
+          fromPeerId: this.localPeerId,
+          displayName,
+          role,
+          payload,
+        }
+      );
+      return;
+    }
+
     const peer = this.peersById.get(targetPeerId);
     if (peer?.source === 'broadcast-channel' && this.bc && (!this.ws || this.ws.readyState !== WebSocket.OPEN)) {
       this.bc.postMessage({

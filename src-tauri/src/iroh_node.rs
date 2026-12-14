@@ -28,6 +28,7 @@ const FRAME_HELLO: u8 = 1;
 const FRAME_CONTROL: u8 = 2;
 const FRAME_MEDIA: u8 = 3;
 const FRAME_ISO: u8 = 4;
+const FRAME_SIGNAL: u8 = 5;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -131,6 +132,14 @@ struct InboundMediaEvent {
     data_base64: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SignalHeader {
+    from_peer_id: String,
+    target_peer_id: String,
+    room_code: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct InboundIsoEvent {
@@ -140,6 +149,15 @@ struct InboundIsoEvent {
     sha256: String,
     byte_length: u64,
     data_base64: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct InboundSignalEvent {
+    from_peer_id: String,
+    remote_endpoint_id: String,
+    room_code: String,
+    envelope_json: String,
 }
 
 struct ActiveNode {
@@ -550,6 +568,74 @@ impl IrohNodeManager {
         Ok(delivered)
     }
 
+    pub async fn send_signal(
+        &self,
+        app: AppHandle,
+        target_peer_id: String,
+        target_ticket: Option<String>,
+        room_code: String,
+        envelope_json: String,
+    ) -> Result<bool, String> {
+        let existing = {
+            let peers = self.peers.read().await;
+            peers.get(&target_peer_id).cloned()
+        };
+
+        let conn = if let Some(c) = existing {
+            c
+        } else if let Some(raw_ticket) = target_ticket.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let ticket: EndpointTicket = raw_ticket
+                .parse()
+                .map_err(|e| format!("Invalid Iroh EndpointTicket: {e}"))?;
+            let remote_id = ticket.endpoint_addr().id.to_string();
+            let cached = self.peers.read().await.get(&remote_id).cloned();
+            if let Some(c) = cached {
+                c
+            } else {
+                let endpoint = {
+                    let guard = self.node.lock().await;
+                    let active = guard
+                        .as_ref()
+                        .ok_or_else(|| "Iroh endpoint not started".to_string())?;
+                    active.endpoint.clone()
+                };
+                let dialed = endpoint
+                    .connect(ticket.endpoint_addr().clone(), STUDIO_ALPN)
+                    .await
+                    .map_err(|e| format!("Failed to dial Iroh peer for signaling: {e}"))?;
+                {
+                    let mut peers = self.peers.write().await;
+                    peers.insert(remote_id.clone(), dialed.clone());
+                    if !target_peer_id.is_empty() {
+                        peers.insert(target_peer_id.clone(), dialed.clone());
+                    }
+                }
+                let peers_for_loop = self.peers.clone();
+                let conn_for_loop = dialed.clone();
+                let key_for_loop = if target_peer_id.is_empty() {
+                    Some(remote_id)
+                } else {
+                    Some(target_peer_id.clone())
+                };
+                tokio::spawn(async move {
+                    drive_connection(conn_for_loop, key_for_loop, peers_for_loop, app).await;
+                });
+                dialed
+            }
+        } else {
+            return Ok(false);
+        };
+
+        let from_peer_id = self.local_identity.read().await.peer_id.clone();
+        let header = SignalHeader {
+            from_peer_id,
+            target_peer_id,
+            room_code,
+        };
+        send_frame(&conn, FRAME_SIGNAL, &header, envelope_json.as_bytes()).await?;
+        Ok(true)
+    }
+
     pub async fn disconnect_peer(&self, peer_id: String) -> Result<bool, String> {
         let mut peers = self.peers.write().await;
         if let Some(conn) = peers.remove(&peer_id) {
@@ -746,6 +832,25 @@ async fn drive_connection(
                             data_base64: BASE64.encode(&payload_buf),
                         },
                     );
+                }
+            }
+            FRAME_SIGNAL => {
+                if let Ok(header) = serde_json::from_slice::<SignalHeader>(&header_buf) {
+                    if let Ok(envelope_json) = String::from_utf8(payload_buf) {
+                        if !header.from_peer_id.is_empty() && header.from_peer_id != peer_key {
+                            let mut map = peers.write().await;
+                            map.insert(header.from_peer_id.clone(), conn.clone());
+                        }
+                        let _ = app.emit(
+                            "iroh:signal",
+                            InboundSignalEvent {
+                                from_peer_id: header.from_peer_id,
+                                remote_endpoint_id: endpoint_id.clone(),
+                                room_code: header.room_code,
+                                envelope_json,
+                            },
+                        );
+                    }
                 }
             }
             _ => {}

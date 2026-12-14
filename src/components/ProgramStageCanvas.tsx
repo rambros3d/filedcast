@@ -63,6 +63,17 @@ const StageSlotVideo: React.FC<{
       .map((w) => w[0]?.toUpperCase() || '')
       .join('') || 'FC';
 
+  if (source.videoBlanked) {
+    return (
+      <div
+        aria-label={`${source.ownerName} stream blanked`}
+        className={`relative w-full h-full overflow-hidden rounded-lg bg-[#0B0D11] ${
+          isPip ? 'border border-[#262B34]' : 'border border-[#1E232C]'
+        }`}
+      />
+    );
+  }
+
   return (
     <div
       className={`relative w-full h-full overflow-hidden rounded-lg bg-[#0D1015] ${

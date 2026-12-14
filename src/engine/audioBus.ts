@@ -13,7 +13,12 @@ export const DEFAULT_SOUND_PADS: SoundPad[] = [
 interface RemoteAudioEntry {
   peerId: string;
   source: MediaStreamAudioSourceNode;
-  gain: GainNode;
+  /** Broadcast gain feeding Program Master and other guests' Mix-Minus buses */
+  programGain: GainNode;
+  /** Local Host headphone monitor gain (allows Solo cueing without disrupting live air) */
+  monitorGain: GainNode;
+  muted: boolean;
+  volume: number;
 }
 
 /**
@@ -48,6 +53,8 @@ export class StudioAudioBus {
 
   private remoteInputs = new Map<string, RemoteAudioEntry>();
   private mixMinusDests = new Map<string, MediaStreamAudioDestinationNode>();
+  private soloedPeerIds = new Set<string>();
+  private pendingPeerMix = new Map<string, { muted: boolean; volume: number }>();
 
   private timeData = new Float32Array(1024);
   private gateData = new Float32Array(512);
@@ -275,8 +282,8 @@ export class StudioAudioBus {
   }
 
   /**
-   * Registers a connected Guest's audio stream into the Host's Program Master
-   * and every OTHER guest's Mix-Minus return bus.
+   * Registers a connected Guest's audio stream into the Host's Program Master,
+   * Host headphone monitor (with Solo cueing support), and every OTHER guest's Mix-Minus bus.
    */
   public registerRemotePeerAudio(peerId: string, stream: MediaStream): void {
     const ctx = this.ensureContext();
@@ -285,24 +292,73 @@ export class StudioAudioBus {
 
     const audioOnly = new MediaStream(stream.getAudioTracks());
     const source = ctx.createMediaStreamSource(audioOnly);
-    const gain = ctx.createGain();
-    gain.gain.value = 1;
-    source.connect(gain);
+    const programGain = ctx.createGain();
+    const monitorGain = ctx.createGain();
 
-    // Route into Host's speakers & Program Master
-    gain.connect(ctx.destination);
+    const preset = this.pendingPeerMix.get(peerId);
+    const muted = preset?.muted ?? false;
+    const volume = preset?.volume ?? 1;
+
+    source.connect(programGain);
+    source.connect(monitorGain);
+
+    // Route monitorGain to Host's local speakers/headphones
+    monitorGain.connect(ctx.destination);
+
+    // Route programGain to Program Master & RTMP
     if (this.programMixDest) {
-      gain.connect(this.programMixDest);
+      programGain.connect(this.programMixDest);
     }
 
-    // Route into every OTHER guest's mix-minus bus (excluding self!)
+    // Route programGain into every OTHER guest's mix-minus bus (excluding self!)
     for (const [otherPeerId, dest] of this.mixMinusDests.entries()) {
       if (otherPeerId !== peerId) {
-        gain.connect(dest);
+        programGain.connect(dest);
       }
     }
 
-    this.remoteInputs.set(peerId, { peerId, source, gain });
+    const entry: RemoteAudioEntry = {
+      peerId,
+      source,
+      programGain,
+      monitorGain,
+      muted,
+      volume,
+    };
+    this.remoteInputs.set(peerId, entry);
+    this.applyRemoteEntryGains(entry);
+  }
+
+  public setRemotePeerMix(peerId: string, mix: { muted: boolean; volume: number }): void {
+    const clampedVol = Math.max(0, Math.min(2, mix.volume));
+    this.pendingPeerMix.set(peerId, { muted: mix.muted, volume: clampedVol });
+    const entry = this.remoteInputs.get(peerId);
+    if (!entry) return;
+    entry.muted = mix.muted;
+    entry.volume = clampedVol;
+    this.applyRemoteEntryGains(entry);
+  }
+
+  public setSoloPeerIds(peerIds: string[]): void {
+    this.soloedPeerIds = new Set(peerIds);
+    for (const entry of this.remoteInputs.values()) {
+      this.applyRemoteEntryGains(entry);
+    }
+  }
+
+  private applyRemoteEntryGains(entry: RemoteAudioEntry): void {
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    const broadcastLevel = entry.muted ? 0 : entry.volume;
+    entry.programGain.gain.setTargetAtTime(broadcastLevel, now, 0.015);
+
+    const hasSolo = this.soloedPeerIds.size > 0;
+    const monitorLevel = hasSolo
+      ? this.soloedPeerIds.has(entry.peerId)
+        ? Math.max(0.25, entry.volume)
+        : 0
+      : broadcastLevel;
+    entry.monitorGain.gain.setTargetAtTime(monitorLevel, now, 0.015);
   }
 
   public unregisterRemotePeerAudio(peerId: string): void {
@@ -310,7 +366,8 @@ export class StudioAudioBus {
     if (existing) {
       try {
         existing.source.disconnect();
-        existing.gain.disconnect();
+        existing.programGain.disconnect();
+        existing.monitorGain.disconnect();
       } catch {
         // ignore
       }
@@ -332,7 +389,7 @@ export class StudioAudioBus {
       if (this.padBus) this.padBus.connect(dest);
       for (const [otherId, entry] of this.remoteInputs.entries()) {
         if (otherId !== forPeerId) {
-          entry.gain.connect(dest);
+          entry.programGain.connect(dest);
         }
       }
       this.mixMinusDests.set(forPeerId, dest);

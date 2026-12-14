@@ -26,6 +26,22 @@ jobs:
         with:
           node-version: 22
 
+      - name: Setup Rust + wasm32 target for Iroh WASM pairing
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Rust cache (iroh-wasm)
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './iroh-wasm -> target'
+
+      - name: Install wasm-pack
+        run: curl https://rustwasm.github.io/wasm-pack/installer/init.sh -sSf | sh
+
+      - name: Build Browser Iroh WASM pairing bundle
+        run: wasm-pack build iroh-wasm --target web --release --out-dir ../public/wasm
+
       - name: Install dependencies
         run: |
           if [ -f package-lock.json ]; then
@@ -37,7 +53,7 @@ jobs:
       - name: TypeScript check
         run: npm run lint
 
-      - name: Build static SPA for GitHub Pages subpath
+      - name: Build static SPA + Iroh WASM for GitHub Pages subpath
         env:
           BASE_PATH: /${{ github.event.repository.name }}/
           VITE_SIGNALING_URL: ${{ vars.VITE_SIGNALING_URL || '' }}

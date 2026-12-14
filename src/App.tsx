@@ -26,6 +26,10 @@ import { saveMarker, saveSession } from './core/vaultDb';
 import { DEFAULT_SOUND_PADS, StudioAudioBus } from './engine/audioBus';
 import { DualTrackLocalRecorder } from './engine/localRecorder';
 import { HybridTransportCoordinator } from './engine/hybridTransport';
+import {
+  IrohSignalBridge,
+  type IrohSignalStatusSnapshot,
+} from './engine/irohWasmSignaling';
 import { ProgramCompositor } from './engine/programCompositor';
 import { RoomSignalingService } from './engine/roomSignaling';
 import { RtmpBridgeClient } from './engine/rtmpClient';
@@ -38,17 +42,21 @@ import {
 } from './engine/runtimeBridge';
 import { VideoEffectPipeline } from './engine/videoEffects';
 import { useBroadcastStore } from './stores/useBroadcastStore';
+import { useDirectorStore } from './stores/useDirectorStore';
 import { createDefaultVideoSettings, isVideoEffectActive, useEffectsStore } from './stores/useEffectsStore';
 import { useNetworkStore } from './stores/useNetworkStore';
 import { useRtmpStore } from './stores/useRtmpStore';
 import { ConnectPeerModal } from './components/ConnectPeerModal';
 import { GreenRoomView } from './components/GreenRoomView';
+import { GuestCallView } from './components/GuestCallView';
 import { GuestKnockScreen, type GuestKnockStatus } from './components/GuestKnockScreen';
-import { NativeStackView } from './components/NativeStackView';
+import { PeopleDirectorView } from './components/PeopleDirectorView';
 import { StudioStageView } from './components/StudioStageView';
 import { VaultView } from './components/VaultView';
 
-type AppView = 'greenroom' | 'studio' | 'vault' | 'native' | 'guest-knock';
+type AppView = 'greenroom' | 'studio' | 'people' | 'call' | 'vault' | 'guest-knock';
+
+const ROLE_PREF_STORAGE_KEY = 'fc_default_role_pref';
 
 function makeLocalPeerId(): string {
   const existing = sessionStorage.getItem('fieldcast_peer_id');
@@ -67,11 +75,25 @@ function makeRoomCode(): string {
   return code;
 }
 
-function getInviteRoomFromUrl(): string | null {
-  if (typeof window === 'undefined') return null;
+function getInviteParamsFromUrl(): { roomCode: string | null; irohTicket: string | null } {
+  if (typeof window === 'undefined') return { roomCode: null, irohTicket: null };
   const params = new URLSearchParams(window.location.search);
-  const join = params.get('join')?.trim();
-  return join ? join.toUpperCase() : null;
+  const join = (params.get('join') || params.get('room'))?.trim();
+  const iroh = params.get('iroh')?.trim();
+  return {
+    roomCode: join ? join.toUpperCase() : null,
+    irohTicket: iroh && iroh.length > 16 ? iroh : null,
+  };
+}
+
+function getSavedRolePref(): PeerRole | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const val = localStorage.getItem(ROLE_PREF_STORAGE_KEY);
+    return val === 'host' || val === 'guest' ? val : null;
+  } catch {
+    return null;
+  }
 }
 
 export default function App() {
@@ -97,34 +119,43 @@ export default function App() {
     () => getRuntimeCapabilities(nativeCaps, networkPosture),
     [nativeCaps, networkPosture]
   );
-  const initialInviteCode = useMemo(() => getInviteRoomFromUrl(), []);
+  const initialInvite = useMemo(() => getInviteParamsFromUrl(), []);
+  const savedRolePref = useMemo(() => getSavedRolePref(), []);
+  const hasInviteUrl = Boolean(initialInvite.roomCode || initialInvite.irohTicket);
+  const initialRole: PeerRole = hasInviteUrl ? 'guest' : savedRolePref || 'guest';
 
   // Navigation & Theme
-  const [view, setView] = useState<AppView>(initialInviteCode ? 'guest-knock' : 'greenroom');
+  const [view, setView] = useState<AppView>(hasInviteUrl ? 'guest-knock' : 'greenroom');
   const [darkMode, setDarkMode] = useState(true);
   const [connectOpen, setConnectOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [vaultRefreshToken, setVaultRefreshToken] = useState(0);
 
-  // Studio Identity & Preferences
-  const [roomCode, setRoomCode] = useState(() => initialInviteCode || makeRoomCode());
+  // Studio Identity & Role Preferences (defaults to Guest unless Host was saved)
+  const [roomCode, setRoomCode] = useState(() => initialInvite.roomCode || makeRoomCode());
   const [displayName, setDisplayName] = useState(
     () =>
-      localStorage.getItem('fc_name') || (initialInviteCode ? 'Studio Guest' : 'Studio Host')
+      localStorage.getItem('fc_name') || (initialRole === 'host' ? 'Studio Host' : 'Studio Guest')
   );
   const [roomTitle, setRoomTitle] = useState(
     () => localStorage.getItem('fc_room') || 'Episode 01 — Local Master'
   );
-  const [role, setRole] = useState<PeerRole>(initialInviteCode ? 'guest' : 'host');
+  const [role, setRole] = useState<PeerRole>(initialRole);
+  const [rememberRoleChoice, setRememberRoleChoice] = useState<boolean>(() =>
+    Boolean(savedRolePref)
+  );
   const [qualityPreset, setQualityPreset] = useState<QualityPresetId>('1080p-wav');
   const [rawStudioAudio, setRawStudioAudio] = useState(true);
   const [mixSoundboardIntoWav, setMixSoundboardIntoWav] = useState(false);
 
-  // Knock-to-Enter State (Host queue + Guest waiting status)
+  // Knock-to-Enter State (Host queue + Guest waiting status + optional Iroh Host Ticket)
   const [knocks, setKnocks] = useState<KnockRequest[]>([]);
   const [knockStatus, setKnockStatus] = useState<GuestKnockStatus>('ready');
   const [knockMessage, setKnockMessage] = useState<string | null>(null);
   const [hostNameHint, setHostNameHint] = useState<string | null>(null);
+  const [pendingIrohHostTicket, setPendingIrohHostTicket] = useState<string | null>(
+    initialInvite.irohTicket
+  );
 
   // Hardware & Multi-Source Local Streams
   const [cameras, setCameras] = useState<MediaDeviceInfo[]>([]);
@@ -142,6 +173,14 @@ export default function App() {
   const [lanBeaconConnected, setLanBeaconConnected] = useState(false);
   const [lanPeers, setLanPeers] = useState<LanAnnouncement[]>([]);
   const [irohTicket, setIrohTicket] = useState<string | null>(null);
+  const [irohSignalStatus, setIrohSignalStatus] = useState<IrohSignalStatusSnapshot>(() => ({
+    state: 'idle',
+    mode: isTauriRuntime() ? 'tauri-native' : 'browser-wasm',
+    endpointId: null,
+    ticket: null,
+    relayUrl: null,
+    error: null,
+  }));
   const [peers, setPeers] = useState<PeerNode[]>([]);
 
   // Recording, Markers, Soundboard & Chat State
@@ -155,9 +194,6 @@ export default function App() {
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [soundPads, setSoundPads] = useState<SoundPad[]>(DEFAULT_SOUND_PADS);
   const [activePadId, setActivePadId] = useState<string | null>(null);
-  const [commandLog, setCommandLog] = useState<
-    Array<{ ts: number; direction: 'out' | 'in' | 'local'; summary: string }>
-  >([]);
 
   // Zustand Stores
   const scenes = useBroadcastStore((s) => s.scenes);
@@ -169,6 +205,11 @@ export default function App() {
   const tickerText = useBroadcastStore((s) => s.tickerText);
   const showBugEnabled = useBroadcastStore((s) => s.showBugEnabled);
   const reconcileSceneSources = useBroadcastStore((s) => s.reconcileSceneSources);
+
+  const blankedSourceIds = useDirectorStore((s) => s.blankedSourceIds);
+  const mutedPeerIds = useDirectorStore((s) => s.mutedPeerIds);
+  const peerVolumes = useDirectorStore((s) => s.peerVolumes);
+  const soloedPeerIds = useDirectorStore((s) => s.soloedPeerIds);
 
   const videoEffectsBySource = useEffectsStore((s) => s.videoBySourceId);
   const audioEffects = useEffectsStore((s) => s.audio);
@@ -184,6 +225,7 @@ export default function App() {
   // Mutable Engine Refs
   const audioBusRef = useRef<StudioAudioBus | null>(null);
   const signalRef = useRef<RoomSignalingService | null>(null);
+  const irohSignalRef = useRef<IrohSignalBridge | null>(null);
   const meshRef = useRef<HybridTransportCoordinator | null>(null);
   const compositorRef = useRef<ProgramCompositor | null>(null);
   const rtmpClientRef = useRef<RtmpBridgeClient | null>(null);
@@ -196,6 +238,7 @@ export default function App() {
   const recordingStateRef = useRef<RecordingState>('idle');
   const displayNameRef = useRef(displayName);
   const roleRef = useRef(role);
+  const pendingIrohHostTicketRef = useRef<string | null>(pendingIrohHostTicket);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   activeSessionRef.current = activeSession;
@@ -203,6 +246,7 @@ export default function App() {
   localSourcesRef.current = localSources;
   displayNameRef.current = displayName;
   roleRef.current = role;
+  pendingIrohHostTicketRef.current = pendingIrohHostTicket;
 
   const getAudioLevelDb = useCallback(
     () => audioBusRef.current?.getAudioLevelDb() ?? -60,
@@ -215,11 +259,72 @@ export default function App() {
     toastTimerRef.current = setTimeout(() => setToast(null), 3600);
   }, []);
 
-  const logCommand = useCallback((direction: 'out' | 'in' | 'local', summary: string) => {
-    setCommandLog((prev) => [{ ts: Date.now(), direction, summary }, ...prev.slice(0, 49)]);
+  const logCommand = useCallback((_direction: 'out' | 'in' | 'local', _summary: string) => {
+    // Kept as lightweight no-op hook after Native Stack tab removal
   }, []);
 
-  // Combined allSources roster for Host Scene Switching (Local sources + all connected Guests' cameras & screens)
+  const handleSwitchRole = useCallback(
+    (next: PeerRole) => {
+      setRole(next);
+      setDisplayName((cur) => {
+        if (next === 'host' && cur === 'Studio Guest') return 'Studio Host';
+        if (next === 'guest' && cur === 'Studio Host') return 'Studio Guest';
+        return cur;
+      });
+      if (rememberRoleChoice) {
+        try {
+          localStorage.setItem(ROLE_PREF_STORAGE_KEY, next);
+        } catch {
+          // ignore storage restrictions
+        }
+      }
+      setView((curView) => {
+        if (next === 'guest' && (curView === 'studio' || curView === 'people')) return 'call';
+        if (next === 'host' && curView === 'call') return 'studio';
+        return curView;
+      });
+    },
+    [rememberRoleChoice]
+  );
+
+  const handleToggleRememberRole = useCallback(
+    (remember: boolean) => {
+      setRememberRoleChoice(remember);
+      try {
+        if (remember) {
+          localStorage.setItem(ROLE_PREF_STORAGE_KEY, roleRef.current);
+        } else {
+          localStorage.removeItem(ROLE_PREF_STORAGE_KEY);
+        }
+      } catch {
+        // ignore storage restrictions
+      }
+    },
+    []
+  );
+
+  const handleDisconnectPeer = useCallback(
+    (peerId: string) => {
+      const target = peers.find((p) => p.peerId === peerId);
+      const sourceIds = target ? target.sources.map((s) => s.sourceId) : [];
+      meshRef.current?.disconnectPeer(peerId);
+      useDirectorStore.getState().clearPeerOverrides(peerId, sourceIds);
+      notify(target ? `Disconnected ${target.displayName}.` : 'Disconnected peer.');
+    },
+    [notify, peers]
+  );
+
+  const handleLeaveGuestCall = useCallback(() => {
+    for (const p of peers) {
+      meshRef.current?.disconnectPeer(p.peerId);
+    }
+    useDirectorStore.getState().resetAll();
+    setPendingIrohHostTicket(null);
+    setView('greenroom');
+    notify('Left the studio call.');
+  }, [notify, peers]);
+
+  // Combined allSources roster for Host Scene Switching & People Director Console
   const allSources = useMemo<MediaSourceItem[]>(() => {
     const localUpdated = localSources.map((s) => ({
       ...s,
@@ -227,15 +332,43 @@ export default function App() {
       ownerRole: role,
       muted: micMuted,
       cameraOff: s.kind === 'camera' && s.sourceId === 'local-cam-1' ? cameraOff : s.cameraOff,
+      videoBlanked: Boolean(blankedSourceIds[s.sourceId]),
     }));
-    const remoteSources = peers.flatMap((p) => p.sources);
+    const remoteSources = peers.flatMap((p) =>
+      p.sources.map((s) => ({
+        ...s,
+        muted: Boolean(mutedPeerIds[s.ownerPeerId]) || Boolean(s.muted),
+        videoBlanked: Boolean(blankedSourceIds[s.sourceId]),
+      }))
+    );
     return [...localUpdated, ...remoteSources];
-  }, [localSources, peers, displayName, role, micMuted, cameraOff]);
+  }, [localSources, peers, displayName, role, micMuted, cameraOff, blankedSourceIds, mutedPeerIds]);
 
   const primaryLocalCam = useMemo(
     () => localSources.find((s) => s.sourceId === 'local-cam-1') || localSources.find((s) => s.kind === 'camera') || null,
     [localSources]
   );
+
+  // Sync VDO.Ninja-style People Director audio overrides (Mute, 0-200% Volume, Host-Only Solo) into StudioAudioBus
+  useEffect(() => {
+    const bus = audioBusRef.current;
+    if (!bus) return;
+    const trackedPeerIds = new Set<string>([
+      ...peers.map((p) => p.peerId),
+      ...Object.keys(mutedPeerIds),
+      ...Object.keys(peerVolumes),
+    ]);
+    for (const peerId of trackedPeerIds) {
+      bus.setRemotePeerMix(peerId, {
+        muted: Boolean(mutedPeerIds[peerId]),
+        volume: peerVolumes[peerId] ?? 1,
+      });
+    }
+    const soloList = Object.entries(soloedPeerIds)
+      .filter(([, active]) => active)
+      .map(([peerId]) => peerId);
+    bus.setSoloPeerIds(soloList);
+  }, [peers, mutedPeerIds, peerVolumes, soloedPeerIds]);
 
   // Sync Tailwind v4 `.dark` class on <html>
   useEffect(() => {
@@ -922,8 +1055,8 @@ export default function App() {
           },
           info.roomCode
         );
-        setView('studio');
-        notify(`Admitted to ${info.hostName}'s Studio.`);
+        setView('call');
+        notify(`Connected to ${info.hostName}'s Studio.`);
       },
       onRoomDeclined: (info) => {
         setKnockStatus('declined');
@@ -937,6 +1070,22 @@ export default function App() {
     signalRef.current = signaling;
     signaling.start(useNetworkStore.getState().customSignalingUrl || null);
 
+    // Unified serverless Iroh signaling bridge (Browser WASM <-> Native Rust parity)
+    const irohSignal = new IrohSignalBridge(localPeerId, {
+      onSignal: (sig) => {
+        signaling.handleIrohEnvelope(sig.fromPeerId, sig.roomCode, sig.envelope);
+      },
+      onStatus: (st) => {
+        setIrohSignalStatus(st);
+        if (!isTauriRuntime() && st.ticket) {
+          setIrohTicket(st.ticket);
+        }
+      },
+    });
+    irohSignalRef.current = irohSignal;
+    signaling.attachIrohBridge(irohSignal);
+    void irohSignal.start(useNetworkStore.getState().customIrohRelayUrl || null);
+
     const rtmp = new RtmpBridgeClient({
       onStatusChange: (live, text) => setRtmpLiveState(live, text),
       onFfmpegAvailability: (avail) => setFfmpegAvailable(avail),
@@ -947,6 +1096,7 @@ export default function App() {
 
     return () => {
       rtmp.stop();
+      void irohSignal.dispose();
       signaling.dispose();
       mesh.dispose();
       compositor.dispose();
@@ -968,11 +1118,11 @@ export default function App() {
     const safeRoom = roomTitle || 'Fieldcast Studio';
     meshRef.current?.updateIdentity(safeName, role, safeRoom);
 
-    const publishPresence = (irohTicket?: string) => {
+    const publishPresence = (resolvedTicket?: string) => {
       const profile = {
         runtimeMode: runtime.mode,
         supportedProtocols: runtime.supportedProtocols,
-        irohTicket,
+        irohTicket: resolvedTicket,
       };
       if (role === 'host') {
         signalRef.current?.registerRoom(roomCode, safeName, safeRoom, profile);
@@ -993,9 +1143,14 @@ export default function App() {
         publishPresence(ticket || undefined);
       });
     } else {
-      publishPresence(meshRef.current?.irohLive.getLocalTicket() || undefined);
+      publishPresence(
+        irohTicket ||
+          irohSignalRef.current?.getStatus().ticket ||
+          meshRef.current?.irohLive.getLocalTicket() ||
+          undefined
+      );
     }
-  }, [displayName, role, roomCode, roomTitle, qualityPreset, runtime]);
+  }, [displayName, role, roomCode, roomTitle, qualityPreset, runtime, irohTicket]);
 
   // Native Tauri 2 bootstrap: hydrate real capabilities, configure Iroh posture,
   // auto-start embedded Rust LAN server, and listen for native mDNS-SD peers.
@@ -1223,13 +1378,24 @@ export default function App() {
       meshRef.current.updateIdentity(displayNameRef.current || 'Guest', 'guest', roomTitle);
       await meshRef.current.connectIrohTicketDirect(ticket, 'Iroh Studio Host', 'host', roomCode);
       logCommand('out', 'iroh:dial 1-step EndpointTicket connected');
-      setView('studio');
+      setView('call');
       notify('Connected directly over encrypted Iroh QUIC.');
     },
     [logCommand, notify, roomCode, roomTitle]
   );
 
   const handleRefreshIrohTicket = useCallback(async () => {
+    if (!isTauriRuntime()) {
+      const status = await irohSignalRef.current?.start(
+        useNetworkStore.getState().customIrohRelayUrl || null
+      );
+      if (status?.ticket) {
+        setIrohTicket(status.ticket);
+        notify('Browser Iroh pairing ticket ready.');
+        return status.ticket;
+      }
+      return null;
+    }
     if (!meshRef.current) return null;
     const fresh = await meshRef.current.ensureNativeHostTicket(roomCode);
     if (fresh) {
@@ -1296,19 +1462,175 @@ export default function App() {
     notify(`Declined ${knock.displayName}.`);
   };
 
-  // Guest clicks "Request to Join Studio" on Invite-Link Lobby
+  const buildLocalSourceSummary = useCallback(() => {
+    const cams = localSourcesRef.current.filter((s) => s.kind === 'camera').length;
+    const scrs = localSourcesRef.current.filter((s) => s.kind === 'screen').length;
+    return `${cams} Camera${cams === 1 ? '' : 's'}${scrs > 0 ? ` + ${scrs} Screen${scrs === 1 ? '' : 's'}` : ''}`;
+  }, []);
+
+  // Guest knocks on a Host via serverless 1-step Iroh Ticket (Browser WASM <-> Desktop/Browser)
+  const handleKnockViaIrohTicket = useCallback(
+    async (ticket: string, optionalRoomCode?: string) => {
+      const cleanedTicket = ticket.trim();
+      if (!cleanedTicket) throw new Error('Paste a valid Iroh pairing ticket.');
+      const resolvedCode = (optionalRoomCode || 'IROH').trim().toUpperCase();
+      setRole('guest');
+      setRoomCode(resolvedCode);
+      setPendingIrohHostTicket(cleanedTicket);
+      pendingIrohHostTicketRef.current = cleanedTicket;
+      setKnockStatus('waiting');
+      setKnockMessage(null);
+      setView('guest-knock');
+
+      // Ensure local Iroh bridge is started before dialing
+      if (irohSignalRef.current && irohSignalRef.current.getStatus().state !== 'ready') {
+        await irohSignalRef.current.start(useNetworkStore.getState().customIrohRelayUrl || null);
+      }
+
+      const myTicket =
+        irohSignalRef.current?.getStatus().ticket ||
+        meshRef.current?.irohLive.getLocalTicket() ||
+        undefined;
+
+      const sent = await signalRef.current?.knockRoomViaIroh(
+        cleanedTicket,
+        resolvedCode,
+        displayNameRef.current.trim() || 'Studio Guest',
+        buildLocalSourceSummary(),
+        {
+          runtimeMode: runtime.mode,
+          supportedProtocols: runtime.supportedProtocols,
+          irohTicket: myTicket,
+        }
+      );
+
+      if (!sent) {
+        const errText =
+          irohSignalRef.current?.getStatus().error ||
+          'Could not reach Host over Iroh relay. Ensure the WASM pairing module is loaded or try the Offline SDP Ticket tab.';
+        setKnockStatus('error');
+        setKnockMessage(errText);
+        throw new Error(errText);
+      }
+      notify('Sent encrypted Iroh knock. Waiting for Host to admit you.');
+    },
+    [buildLocalSourceSummary, notify, runtime.mode, runtime.supportedProtocols]
+  );
+
+  // Guest clicks "Request to Join Studio" on Invite-Link / Iroh Lobby
   const handleRequestJoinRoom = () => {
-    const cams = localSources.filter((s) => s.kind === 'camera').length;
-    const scrs = localSources.filter((s) => s.kind === 'screen').length;
-    const summary = `${cams} Camera${cams === 1 ? '' : 's'}${scrs > 0 ? ` + ${scrs} Screen${scrs === 1 ? '' : 's'}` : ''}`;
+    const summary = buildLocalSourceSummary();
+    const myTicket =
+      irohSignalRef.current?.getStatus().ticket ||
+      meshRef.current?.irohLive.getLocalTicket() ||
+      undefined;
+
+    if (pendingIrohHostTicketRef.current) {
+      void handleKnockViaIrohTicket(pendingIrohHostTicketRef.current, roomCode).catch(() => {});
+      return;
+    }
+
     setKnockStatus('waiting');
     setKnockMessage(null);
     signalRef.current?.knockRoom(roomCode, displayName.trim() || 'Guest', summary, 'invite-link', {
       runtimeMode: runtime.mode,
       supportedProtocols: runtime.supportedProtocols,
-      irohTicket: meshRef.current?.irohLive.getLocalTicket() || undefined,
+      irohTicket: myTicket,
     });
   };
+
+  // Unified quick-join parser from the Green Room Guest panel (accepts invite URL, Iroh ticket, or room code)
+  const handleGuestQuickJoin = useCallback(
+    async (rawInput: string) => {
+      const trimmed = rawInput.trim();
+      if (!trimmed) return;
+
+      // 1. Full invite URL containing ?iroh= or ?join=
+      if (/^https?:\/\//i.test(trimmed)) {
+        try {
+          const parsed = new URL(trimmed);
+          const urlIroh = parsed.searchParams.get('iroh')?.trim();
+          const urlRoom = (parsed.searchParams.get('join') || parsed.searchParams.get('room'))?.trim();
+          if (urlIroh) {
+            await handleKnockViaIrohTicket(urlIroh, urlRoom || 'IROH');
+            return;
+          }
+          if (urlRoom) {
+            setRole('guest');
+            setPendingIrohHostTicket(null);
+            setRoomCode(urlRoom.toUpperCase());
+            setKnockStatus('ready');
+            setKnockMessage(null);
+            setView('guest-knock');
+            return;
+          }
+        } catch {
+          // fall through to raw token handling
+        }
+      }
+
+      // 2. Raw Iroh endpoint ticket (starts with endpoint... or long base32/token)
+      if (/^endpoint/i.test(trimmed) || (trimmed.length > 36 && !trimmed.includes(' '))) {
+        await handleKnockViaIrohTicket(trimmed, 'IROH');
+        return;
+      }
+
+      // 3. Plain Room Code (e.g. FC-4821)
+      setRole('guest');
+      setPendingIrohHostTicket(null);
+      setRoomCode(trimmed.toUpperCase());
+      setKnockStatus('ready');
+      setKnockMessage(null);
+      setView('guest-knock');
+    },
+    [handleKnockViaIrohTicket]
+  );
+
+  // Reusable LAN peer join handler (used by Green Room, Guest Call, and Connect Peer Modal)
+  const handleJoinLanPeer = useCallback(
+    async (peer: LanAnnouncement) => {
+      if (!meshRef.current) return;
+      if (peer.source === 'mdns-native' && peer.lanWsUrl) {
+        signalRef.current?.setRelayUrl(peer.lanWsUrl);
+        setRoomCode(peer.roomCode);
+        setRole('guest');
+        setTimeout(() => {
+          signalRef.current?.knockRoom(
+            peer.roomCode,
+            displayNameRef.current || 'LAN Guest',
+            buildLocalSourceSummary(),
+            'lan',
+            {
+              runtimeMode: runtime.mode,
+              supportedProtocols: runtime.supportedProtocols,
+              irohTicket:
+                irohSignalRef.current?.getStatus().ticket ||
+                meshRef.current?.irohLive.getLocalTicket() ||
+                undefined,
+            }
+          );
+        }, 350);
+        logCommand('out', `mdns:join peer=${peer.displayName} ws=${peer.lanWsUrl}`);
+        return;
+      }
+
+      const negotiated = await meshRef.current.connectPeerHybrid(
+        peer.peerId,
+        peer.displayName,
+        peer.role,
+        'lan-zeroconf',
+        {
+          runtimeMode: peer.runtimeMode,
+          supportedProtocols: peer.supportedProtocols,
+          irohTicket: peer.irohTicket,
+        },
+        peer.roomCode
+      );
+      logCommand('out', `lan:auto-admit peer=${peer.displayName} proto=${negotiated.protocol}`);
+      setView(roleRef.current === 'host' ? 'studio' : 'call');
+    },
+    [buildLocalSourceSummary, logCommand, runtime.mode, runtime.supportedProtocols]
+  );
 
   const handleStartRtmp = () => {
     if (!compositorRef.current || !audioBusRef.current || !rtmpClientRef.current) return;
@@ -1498,12 +1820,24 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [view, handleDropMarker, handleTriggerPad, soundPads]);
 
-  const navItems: Array<{ id: Exclude<AppView, 'guest-knock'>; label: string }> = [
-    { id: 'greenroom', label: 'Green Room' },
-    { id: 'studio', label: 'Studio' },
-    { id: 'vault', label: 'Vault' },
-    { id: 'native', label: 'Native Stack' },
-  ];
+  const peopleLabel =
+    knocks.length > 0
+      ? `People (${allSources.length} · ${knocks.length} waiting)`
+      : `People (${allSources.length})`;
+
+  const navItems: Array<{ id: Exclude<AppView, 'guest-knock'>; label: string }> =
+    role === 'host'
+      ? [
+          { id: 'greenroom', label: 'Green Room' },
+          { id: 'studio', label: 'Studio' },
+          { id: 'people', label: peopleLabel },
+          { id: 'vault', label: 'Vault' },
+        ]
+      : [
+          { id: 'greenroom', label: 'Green Room' },
+          { id: 'call', label: 'Call' },
+          { id: 'vault', label: 'Vault' },
+        ];
 
   return (
     <div className="min-h-screen flex flex-col bg-[#F7F8FA] text-[#0F172A] dark:bg-[#0E1013] dark:text-[#F2F4F8]">
@@ -1518,7 +1852,7 @@ export default function App() {
           Fieldcast
         </button>
 
-        {/* Zone 2: 4 Clean Single-Line Nav Links */}
+        {/* Zone 2: Role-Gated Clean Single-Line Nav Links */}
         <nav className="flex items-center gap-6 overflow-x-auto" aria-label="Primary navigation">
           {navItems.map((item) => {
             const active = view === item.id;
@@ -1547,7 +1881,7 @@ export default function App() {
             className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-md bg-slate-900 dark:bg-[#F2F4F8] text-white dark:text-[#0E1013] hover:opacity-90 transition-opacity whitespace-nowrap shrink-0 cursor-pointer"
           >
             <UserPlus className="w-3.5 h-3.5" />
-            <span>Connect Peer</span>
+            <span>{role === 'host' ? 'Invite Peers' : 'Join Room'}</span>
           </button>
         </div>
       </header>
@@ -1576,10 +1910,16 @@ export default function App() {
             onResetMediaPermissions={() => void handleResetMediaPermissions()}
             onRequestJoin={handleRequestJoinRoom}
             onCancelInvite={() => {
-              setRole('host');
+              setPendingIrohHostTicket(null);
+              setKnockStatus('ready');
+              setKnockMessage(null);
               setRoomCode(makeRoomCode());
               setView('greenroom');
-              if (window.location.search.includes('join=')) {
+              if (
+                window.location.search.includes('join=') ||
+                window.location.search.includes('iroh=') ||
+                window.location.search.includes('room=')
+              ) {
                 window.history.replaceState({}, '', window.location.pathname);
               }
             }}
@@ -1594,7 +1934,9 @@ export default function App() {
             setRoomTitle={setRoomTitle}
             roomCode={roomCode}
             role={role}
-            setRole={setRole}
+            rememberRoleChoice={rememberRoleChoice}
+            onSwitchRole={handleSwitchRole}
+            onToggleRememberRole={handleToggleRememberRole}
             qualityPreset={qualityPreset}
             setQualityPreset={setQualityPreset}
             rawStudioAudio={rawStudioAudio}
@@ -1631,12 +1973,16 @@ export default function App() {
             darkMode={darkMode}
             onToggleTheme={() => setDarkMode((d) => !d)}
             runtime={runtime}
-            lanPeersCount={lanPeers.length}
-            onEnterStudio={() => setView('studio')}
+            irohSignalStatus={irohSignalStatus}
+            lanPeers={lanPeers}
+            onJoinLanPeer={handleJoinLanPeer}
+            onGuestQuickJoin={handleGuestQuickJoin}
+            onOpenConnectModal={() => setConnectOpen(true)}
+            onEnterStudio={() => setView(role === 'host' ? 'studio' : 'call')}
           />
         )}
 
-        {view === 'studio' && (
+        {view === 'studio' && role === 'host' && (
           <StudioStageView
             session={activeSession}
             displayName={displayName}
@@ -1683,28 +2029,63 @@ export default function App() {
             onUpdatePadVolume={handleUpdatePadVolume}
             onSendChat={handleSendChat}
             onOpenConnectModal={() => setConnectOpen(true)}
-            onDisconnectPeer={(id) => {
-              meshRef.current?.disconnectPeer(id);
-              notify('Disconnected peer.');
-            }}
+            onDisconnectPeer={handleDisconnectPeer}
             onOpenVault={() => setView('vault')}
+          />
+        )}
+
+        {view === 'people' && role === 'host' && (
+          <PeopleDirectorView
+            allSources={allSources}
+            peers={peers}
+            knocks={knocks}
+            micMuted={micMuted}
+            getLocalAudioDb={getAudioLevelDb}
+            onToggleLocalMic={handleToggleMic}
+            onAdmitKnock={handleAdmitKnock}
+            onDeclineKnock={handleDeclineKnock}
+            onDisconnectPeer={handleDisconnectPeer}
+            onOpenInviteModal={() => setConnectOpen(true)}
+          />
+        )}
+
+        {view === 'call' && role === 'guest' && (
+          <GuestCallView
+            roomTitle={roomTitle}
+            roomCode={roomCode}
+            localSources={localSources}
+            peers={peers}
+            lanPeers={lanPeers}
+            micMuted={micMuted}
+            cameraOff={cameraOff}
+            recordingState={recordingState}
+            countdownSeconds={countdownSeconds}
+            elapsedUs={elapsedUs}
+            localChunksSaved={localChunksSaved}
+            localBytesSaved={localBytesSaved}
+            chatMessages={chatMessages}
+            getLocalAudioDb={getAudioLevelDb}
+            onToggleMic={handleToggleMic}
+            onToggleCamera={handleToggleCamera}
+            onAddScreenShare={() => void handleAddScreenShare()}
+            onRemoveLocalSource={handleRemoveLocalSource}
+            onSendChat={handleSendChat}
+            onJoinLanPeer={handleJoinLanPeer}
+            onOpenJoinModal={() => setConnectOpen(true)}
+            onLeaveCall={handleLeaveGuestCall}
           />
         )}
 
         {view === 'vault' && (
           <VaultView
-            onGoToStudio={() => setView('studio')}
+            onGoToStudio={() => setView(role === 'host' ? 'studio' : 'call')}
             onNotify={notify}
             refreshToken={vaultRefreshToken}
           />
         )}
-
-        {view === 'native' && (
-          <NativeStackView runtime={runtime} commandLog={commandLog} onNotify={notify} />
-        )}
       </main>
 
-      {/* 1-Click Invite Link, LAN Auto-Admit & Offline Ticket Modal */}
+      {/* 1-Click Invite Link, Serverless Iroh Pairing, LAN Auto-Admit & Offline Ticket Modal */}
       <ConnectPeerModal
         open={connectOpen}
         onClose={() => setConnectOpen(false)}
@@ -1714,56 +2095,17 @@ export default function App() {
         lanBeaconConnected={lanBeaconConnected}
         lanPeers={lanPeers}
         irohTicket={irohTicket}
-        onJoinLanPeer={async (peer) => {
-          if (!meshRef.current) return;
-          // If this peer was discovered via OS mDNS and advertises an embedded LAN WS server,
-          // point our signaling client at their LAN server and auto-admit over LAN.
-          if (peer.source === 'mdns-native' && peer.lanWsUrl) {
-            signalRef.current?.setRelayUrl(peer.lanWsUrl);
-            setRoomCode(peer.roomCode);
-            setRole('guest');
-            setTimeout(() => {
-              signalRef.current?.knockRoom(
-                peer.roomCode,
-                displayNameRef.current || 'LAN Guest',
-                `${localSourcesRef.current.filter((s) => s.kind === 'camera').length} Camera`,
-                'lan',
-                {
-                  runtimeMode: runtime.mode,
-                  supportedProtocols: runtime.supportedProtocols,
-                  irohTicket: meshRef.current?.irohLive.getLocalTicket() || undefined,
-                }
-              );
-            }, 350);
-            logCommand('out', `mdns:join peer=${peer.displayName} ws=${peer.lanWsUrl}`);
-            return;
-          }
-
-          const negotiated = await meshRef.current.connectPeerHybrid(
-            peer.peerId,
-            peer.displayName,
-            peer.role,
-            'lan-zeroconf',
-            {
-              runtimeMode: peer.runtimeMode,
-              supportedProtocols: peer.supportedProtocols,
-              irohTicket: peer.irohTicket,
-            },
-            peer.roomCode
-          );
-          logCommand(
-            'out',
-            `lan:auto-admit peer=${peer.displayName} proto=${negotiated.protocol}`
-          );
-          setView('studio');
-        }}
+        irohSignalStatus={irohSignalStatus}
+        onJoinLanPeer={handleJoinLanPeer}
         onKnockRoomCode={(code) => {
+          setPendingIrohHostTicket(null);
           setRoomCode(code);
           setRole('guest');
           setKnockStatus('ready');
           setKnockMessage(null);
           setView('guest-knock');
         }}
+        onKnockViaIrohTicket={handleKnockViaIrohTicket}
         onCreateOffer={async () => {
           if (!meshRef.current) throw new Error('P2P mesh unavailable');
           const res = await meshRef.current.createServerlessOffer();
@@ -1775,7 +2117,7 @@ export default function App() {
           const res = await meshRef.current.acceptServerlessOffer(ticket);
           logCommand('local', `ticket:answer generated for ${res.hostName}`);
           setRoomTitle(res.roomTitle);
-          setView('studio');
+          setView(roleRef.current === 'host' ? 'studio' : 'call');
           return res;
         }}
         onCompleteAnswer={async (tempPeerId, answerTicket) => {
