@@ -313,9 +313,15 @@ export class ProgramCompositor {
       const tag =
         src.kind === 'chat'
           ? 'LIVE CHAT'
-          : src.kind === 'screen'
-            ? `${src.ownerName} · ${src.label}`
-            : src.ownerName;
+          : src.kind === 'media'
+            ? src.label
+            : src.kind === 'slides'
+              ? src.label
+              : src.kind === 'agenda'
+                ? src.label
+                : src.kind === 'screen'
+                  ? `${src.ownerName} · ${src.label}`
+                  : src.ownerName;
       ctx.fillText(tag, x + 12, y + h - 10, w - 24);
 
       ctx.restore();

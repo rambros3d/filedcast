@@ -43,6 +43,10 @@ export class StudioAudioBus {
   private micMuteGain: GainNode | null = null;
 
   private padBus: GainNode | null = null;
+  private mediaMonitorGain: GainNode | null = null;
+  private mediaBroadcastGain: GainNode | null = null;
+  private mediaElementSource: MediaElementAudioSourceNode | null = null;
+  private attachedMediaEl: HTMLMediaElement | null = null;
   private analyser: AnalyserNode | null = null;
   private gateAnalyser: AnalyserNode | null = null;
 
@@ -119,6 +123,12 @@ export class StudioAudioBus {
       this.padBus = ctx.createGain();
       this.padBus.gain.value = 0.85;
 
+      this.mediaMonitorGain = ctx.createGain();
+      this.mediaMonitorGain.gain.value = 0.85;
+
+      this.mediaBroadcastGain = ctx.createGain();
+      this.mediaBroadcastGain.gain.value = 0.85;
+
       this.analyser = ctx.createAnalyser();
       this.analyser.fftSize = 1024;
       this.analyser.smoothingTimeConstant = 0.72;
@@ -145,6 +155,11 @@ export class StudioAudioBus {
       this.padBus.connect(ctx.destination);
       this.padBus.connect(this.outboundDest);
       this.padBus.connect(this.programMixDest);
+
+      // Local Video & B-Roll media audio bus routes cleanly to monitor + broadcast master + mix-minus
+      this.mediaMonitorGain.connect(ctx.destination);
+      this.mediaBroadcastGain.connect(this.outboundDest);
+      this.mediaBroadcastGain.connect(this.programMixDest);
 
       this.applyEffects(this.effects);
     }
@@ -267,6 +282,64 @@ export class StudioAudioBus {
     this.mixSoundboardIntoRecording = mix;
   }
 
+  /**
+   * Attaches the Local Video & B-Roll <video> element into StudioAudioBus so clip audio mixes
+   * cleanly into Host speakers, Program Master / RTMP, and every Guest's Mix-Minus return bus.
+   */
+  public attachMediaElement(el: HTMLMediaElement | null): void {
+    if (!el) {
+      if (this.mediaElementSource) {
+        try {
+          this.mediaElementSource.disconnect();
+        } catch {
+          // ignore
+        }
+        this.mediaElementSource = null;
+      }
+      this.attachedMediaEl = null;
+      return;
+    }
+
+    if (this.attachedMediaEl === el && this.mediaElementSource) {
+      this.ensureContext();
+      return;
+    }
+
+    const ctx = this.ensureContext();
+    if (this.mediaElementSource) {
+      try {
+        this.mediaElementSource.disconnect();
+      } catch {
+        // ignore
+      }
+      this.mediaElementSource = null;
+    }
+
+    try {
+      const source = ctx.createMediaElementSource(el);
+      if (this.mediaMonitorGain) source.connect(this.mediaMonitorGain);
+      if (this.mediaBroadcastGain) source.connect(this.mediaBroadcastGain);
+      this.mediaElementSource = source;
+      this.attachedMediaEl = el;
+    } catch {
+      // Fallback if element was already bound to another context
+    }
+  }
+
+  public setMediaPlaybackAudio(opts: {
+    volume: number;
+    muted: boolean;
+    mixToBroadcast: boolean;
+  }): void {
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    const clampedVol = Math.max(0, Math.min(1, opts.volume));
+    const monitorGain = opts.muted ? 0 : clampedVol;
+    const broadcastGain = opts.muted || !opts.mixToBroadcast ? 0 : clampedVol;
+    this.mediaMonitorGain?.gain.setTargetAtTime(monitorGain, now, 0.015);
+    this.mediaBroadcastGain?.gain.setTargetAtTime(broadcastGain, now, 0.015);
+  }
+
   public getOutboundAudioTrack(): MediaStreamTrack | null {
     this.ensureContext();
     return this.outboundDest?.stream.getAudioTracks()[0] || null;
@@ -387,6 +460,7 @@ export class StudioAudioBus {
       dest = ctx.createMediaStreamDestination();
       if (this.micMuteGain) this.micMuteGain.connect(dest);
       if (this.padBus) this.padBus.connect(dest);
+      if (this.mediaBroadcastGain) this.mediaBroadcastGain.connect(dest);
       for (const [otherId, entry] of this.remoteInputs.entries()) {
         if (otherId !== forPeerId) {
           entry.programGain.connect(dest);
@@ -598,6 +672,15 @@ export class StudioAudioBus {
       this.gateTimer = null;
     }
     this.micSource = null;
+    if (this.mediaElementSource) {
+      try {
+        this.mediaElementSource.disconnect();
+      } catch {
+        // ignore
+      }
+      this.mediaElementSource = null;
+    }
+    this.attachedMediaEl = null;
     this.lastGateTarget = null;
     for (const id of Array.from(this.remoteInputs.keys())) {
       this.unregisterRemotePeerAudio(id);

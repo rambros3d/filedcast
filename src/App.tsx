@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { UserPlus } from 'lucide-react';
 import {
+  CUSTOM_SOURCE_IDS,
   QUALITY_PRESETS,
   type ChatMessage,
+  type CustomSourceKind,
   type DirectorActionPayload,
   type DirectorSourceDescriptor,
   type DirectorStateSnapshot,
@@ -28,6 +30,7 @@ import {
   type StudioSession,
 } from './core/types';
 import { saveMarker, saveSession } from './core/vaultDb';
+import { AgendaTimerCanvasSource } from './engine/agendaTimerCanvasSource';
 import { DEFAULT_SOUND_PADS, StudioAudioBus } from './engine/audioBus';
 import { DualTrackLocalRecorder } from './engine/localRecorder';
 import { HybridTransportCoordinator } from './engine/hybridTransport';
@@ -37,6 +40,7 @@ import {
 } from './engine/irohWasmSignaling';
 import { LiveChatCanvasSource } from './engine/liveChatCanvasSource';
 import { McpHostBridgeClient } from './engine/mcpRegistry';
+import { LocalMediaVideoSource } from './engine/mediaVideoSource';
 import { ProgramCompositor } from './engine/programCompositor';
 import { RoomSignalingService } from './engine/roomSignaling';
 import { RtmpBridgeClient } from './engine/rtmpClient';
@@ -47,6 +51,7 @@ import {
   isTauriRuntime,
   listenTauriEvent,
 } from './engine/runtimeBridge';
+import { SlideDeckCanvasSource } from './engine/slideDeckCanvasSource';
 import { StreamChatEngine } from './engine/streamChatEngine';
 import {
   executeStudioControlAction,
@@ -55,6 +60,7 @@ import {
 } from './engine/studioControlBus';
 import { VideoEffectPipeline } from './engine/videoEffects';
 import { useBroadcastStore } from './stores/useBroadcastStore';
+import { useCustomSourcesStore } from './stores/useCustomSourcesStore';
 import { useDirectorStore } from './stores/useDirectorStore';
 import { createDefaultVideoSettings, isVideoEffectActive, useEffectsStore } from './stores/useEffectsStore';
 import { useGovernanceStore } from './stores/useGovernanceStore';
@@ -183,6 +189,9 @@ export default function App() {
     initialInvite.managerToken
   );
   const [chatSceneStream, setChatSceneStream] = useState<MediaStream | null>(null);
+  const [mediaSourceStream, setMediaSourceStream] = useState<MediaStream | null>(null);
+  const [slideDeckStream, setSlideDeckStream] = useState<MediaStream | null>(null);
+  const [agendaBoardStream, setAgendaBoardStream] = useState<MediaStream | null>(null);
 
   // Hardware & Multi-Source Local Streams
   const [cameras, setCameras] = useState<MediaDeviceInfo[]>([]);
@@ -267,6 +276,36 @@ export default function App() {
   const youtubeTarget = useStreamChatStore((s) => s.youtubeTarget);
   const youtubeState = useStreamChatStore((s) => s.youtubeState);
 
+  // Custom Broadcast Sources (Local Video/B-Roll, Slide Deck, Live Agenda & Broadcast Timer)
+  const mediaEnabled = useCustomSourcesStore((s) => s.mediaEnabled);
+  const mediaClips = useCustomSourcesStore((s) => s.mediaClips);
+  const activeMediaClipId = useCustomSourcesStore((s) => s.activeMediaClipId);
+  const mediaPlaying = useCustomSourcesStore((s) => s.mediaPlaying);
+  const mediaLoop = useCustomSourcesStore((s) => s.mediaLoop);
+  const mediaMuted = useCustomSourcesStore((s) => s.mediaMuted);
+  const mediaVolume = useCustomSourcesStore((s) => s.mediaVolume);
+  const mediaMixToBroadcast = useCustomSourcesStore((s) => s.mediaMixToBroadcast);
+  const mediaAutoPlayOnStage = useCustomSourcesStore((s) => s.mediaAutoPlayOnStage);
+  const mediaSeekNonce = useCustomSourcesStore((s) => s.mediaSeekNonce);
+  const mediaSeekTargetSec = useCustomSourcesStore((s) => s.mediaSeekTargetSec);
+
+  const slidesEnabled = useCustomSourcesStore((s) => s.slidesEnabled);
+  const slides = useCustomSourcesStore((s) => s.slides);
+  const activeSlideIndex = useCustomSourcesStore((s) => s.activeSlideIndex);
+  const slideFitMode = useCustomSourcesStore((s) => s.slideFitMode);
+  const showSlideNumber = useCustomSourcesStore((s) => s.showSlideNumber);
+
+  const agendaEnabled = useCustomSourcesStore((s) => s.agendaEnabled);
+  const agendaTitle = useCustomSourcesStore((s) => s.agendaTitle);
+  const showAgendaList = useCustomSourcesStore((s) => s.showAgendaList);
+  const showBroadcastTimer = useCustomSourcesStore((s) => s.showBroadcastTimer);
+  const agendaItems = useCustomSourcesStore((s) => s.agendaItems);
+  const timerMode = useCustomSourcesStore((s) => s.timerMode);
+  const timerDurationSec = useCustomSourcesStore((s) => s.timerDurationSec);
+  const timerRemainingSec = useCustomSourcesStore((s) => s.timerRemainingSec);
+  const timerElapsedSec = useCustomSourcesStore((s) => s.timerElapsedSec);
+  const timerRunning = useCustomSourcesStore((s) => s.timerRunning);
+
   // Mutable Engine Refs
   const audioBusRef = useRef<StudioAudioBus | null>(null);
   const signalRef = useRef<RoomSignalingService | null>(null);
@@ -277,6 +316,15 @@ export default function App() {
   const recorderRef = useRef<DualTrackLocalRecorder | null>(null);
   const streamChatEngineRef = useRef<StreamChatEngine | null>(null);
   const chatCanvasRef = useRef<LiveChatCanvasSource | null>(null);
+  const mediaSourceRef = useRef<LocalMediaVideoSource | null>(null);
+  const slideDeckCanvasRef = useRef<SlideDeckCanvasSource | null>(null);
+  const agendaBoardCanvasRef = useRef<AgendaTimerCanvasSource | null>(null);
+  const lastMediaSeekNonceRef = useRef(0);
+  const prevCustomStreamsRef = useRef<{ media: boolean; slides: boolean; agenda: boolean }>({
+    media: false,
+    slides: false,
+    agenda: false,
+  });
   const mcpBridgeRef = useRef<McpHostBridgeClient | null>(null);
   const videoPipelinesRef = useRef<Map<string, VideoEffectPipeline>>(new Map());
   const primaryRawStreamRef = useRef<MediaStream | null>(null);
@@ -414,6 +462,56 @@ export default function App() {
             },
           ]
         : [];
+    const customBroadcastSources: MediaSourceItem[] = [];
+    if (role === 'host' && mediaEnabled && mediaSourceStream) {
+      const activeClip = mediaClips.find((c) => c.id === activeMediaClipId);
+      customBroadcastSources.push({
+        sourceId: CUSTOM_SOURCE_IDS.media,
+        streamId: mediaSourceStream.id,
+        ownerPeerId: localPeerId,
+        ownerName: displayName || 'Studio',
+        ownerRole: 'host',
+        kind: 'media',
+        label: activeClip ? activeClip.name : 'Video Player',
+        stream: mediaSourceStream,
+        isLocal: true,
+        muted: mediaMuted || !mediaMixToBroadcast,
+        cameraOff: false,
+        videoBlanked: Boolean(blankedSourceIds[CUSTOM_SOURCE_IDS.media]),
+      });
+    }
+    if (role === 'host' && slidesEnabled && slideDeckStream) {
+      customBroadcastSources.push({
+        sourceId: CUSTOM_SOURCE_IDS.slides,
+        streamId: slideDeckStream.id,
+        ownerPeerId: localPeerId,
+        ownerName: displayName || 'Studio',
+        ownerRole: 'host',
+        kind: 'slides',
+        label: slides.length > 0 ? `Slides (${activeSlideIndex + 1}/${slides.length})` : 'Slide Deck',
+        stream: slideDeckStream,
+        isLocal: true,
+        muted: true,
+        cameraOff: false,
+        videoBlanked: Boolean(blankedSourceIds[CUSTOM_SOURCE_IDS.slides]),
+      });
+    }
+    if (role === 'host' && agendaEnabled && agendaBoardStream) {
+      customBroadcastSources.push({
+        sourceId: CUSTOM_SOURCE_IDS.agenda,
+        streamId: agendaBoardStream.id,
+        ownerPeerId: localPeerId,
+        ownerName: displayName || 'Studio',
+        ownerRole: 'host',
+        kind: 'agenda',
+        label: agendaTitle || 'Live Agenda',
+        stream: agendaBoardStream,
+        isLocal: true,
+        muted: true,
+        cameraOff: false,
+        videoBlanked: Boolean(blankedSourceIds[CUSTOM_SOURCE_IDS.agenda]),
+      });
+    }
     const remoteSources = peers.flatMap((p) =>
       p.sources.map((s) => ({
         ...s,
@@ -421,7 +519,7 @@ export default function App() {
         videoBlanked: Boolean(blankedSourceIds[s.sourceId]),
       }))
     );
-    return [...localUpdated, ...chatBoxSources, ...remoteSources];
+    return [...localUpdated, ...chatBoxSources, ...customBroadcastSources, ...remoteSources];
   }, [
     localSources,
     peers,
@@ -433,6 +531,19 @@ export default function App() {
     mutedPeerIds,
     chatSceneSourceEnabled,
     chatSceneStream,
+    mediaEnabled,
+    mediaSourceStream,
+    mediaClips,
+    activeMediaClipId,
+    mediaMuted,
+    mediaMixToBroadcast,
+    slidesEnabled,
+    slideDeckStream,
+    slides.length,
+    activeSlideIndex,
+    agendaEnabled,
+    agendaBoardStream,
+    agendaTitle,
     localPeerId,
   ]);
 
@@ -582,6 +693,175 @@ export default function App() {
     const summary = parts.length > 0 ? parts.join(' · ') : 'Twitch & YouTube';
     chatCanvasRef.current.update(streamChatMessages, summary);
   }, [streamChatMessages, twitchState, twitchChannel, youtubeState, youtubeTarget, chatSceneStream]);
+
+  // On-demand Local Video & B-Roll Player Source (`kind: 'media'`) + StudioAudioBus routing
+  useEffect(() => {
+    if (role === 'host' && mediaEnabled) {
+      if (!mediaSourceRef.current) {
+        const src = new LocalMediaVideoSource({
+          onClockUpdate: (cur, dur) => {
+            useCustomSourcesStore.getState().updateMediaPlaybackClock(cur, dur);
+          },
+          onDurationReady: (clipId, dur) => {
+            useCustomSourcesStore.getState().updateClipDuration(clipId, dur);
+          },
+          onEnded: () => {
+            useCustomSourcesStore.getState().setMediaPlaying(false);
+          },
+        });
+        mediaSourceRef.current = src;
+        audioBusRef.current?.attachMediaElement(src.getVideoElement());
+      }
+      setMediaSourceStream(mediaSourceRef.current.getStream());
+    } else {
+      if (mediaSourceRef.current) {
+        mediaSourceRef.current.dispose();
+        mediaSourceRef.current = null;
+      }
+      audioBusRef.current?.attachMediaElement(null);
+      setMediaSourceStream(null);
+    }
+  }, [role, mediaEnabled]);
+
+  useEffect(() => {
+    const src = mediaSourceRef.current;
+    if (!src) return;
+    const clip = mediaClips.find((c) => c.id === activeMediaClipId) || null;
+    src.loadClip(clip?.id ?? null, clip?.name ?? '', clip?.objectUrl ?? null);
+  }, [mediaClips, activeMediaClipId, mediaSourceStream]);
+
+  useEffect(() => {
+    const src = mediaSourceRef.current;
+    if (!src) return;
+    const forceSeek = mediaSeekNonce !== lastMediaSeekNonceRef.current;
+    lastMediaSeekNonceRef.current = mediaSeekNonce;
+    src.syncPlayback({
+      playing: mediaPlaying,
+      loop: mediaLoop,
+      seekTargetSec: mediaSeekTargetSec,
+      forceSeek,
+    });
+  }, [mediaPlaying, mediaLoop, mediaSeekNonce, mediaSeekTargetSec, activeMediaClipId, mediaSourceStream]);
+
+  useEffect(() => {
+    audioBusRef.current?.setMediaPlaybackAudio({
+      volume: mediaVolume,
+      muted: mediaMuted,
+      mixToBroadcast: mediaMixToBroadcast,
+    });
+  }, [mediaVolume, mediaMuted, mediaMixToBroadcast, mediaSourceStream]);
+
+  // On-demand Image & PDF Slide Deck Source (`kind: 'slides'`)
+  useEffect(() => {
+    if (role === 'host' && slidesEnabled) {
+      if (!slideDeckCanvasRef.current) {
+        slideDeckCanvasRef.current = new SlideDeckCanvasSource(1280, 720);
+      }
+      setSlideDeckStream(slideDeckCanvasRef.current.getStream());
+    } else {
+      if (slideDeckCanvasRef.current) {
+        slideDeckCanvasRef.current.dispose();
+        slideDeckCanvasRef.current = null;
+      }
+      setSlideDeckStream(null);
+    }
+  }, [role, slidesEnabled]);
+
+  useEffect(() => {
+    slideDeckCanvasRef.current?.update(slides, activeSlideIndex, slideFitMode, showSlideNumber);
+  }, [slides, activeSlideIndex, slideFitMode, showSlideNumber, slideDeckStream]);
+
+  // On-demand Live Agenda & Broadcast Timer Source (`kind: 'agenda'`)
+  useEffect(() => {
+    if (role === 'host' && agendaEnabled) {
+      if (!agendaBoardCanvasRef.current) {
+        agendaBoardCanvasRef.current = new AgendaTimerCanvasSource(1280, 720);
+      }
+      setAgendaBoardStream(agendaBoardCanvasRef.current.getStream());
+    } else {
+      if (agendaBoardCanvasRef.current) {
+        agendaBoardCanvasRef.current.dispose();
+        agendaBoardCanvasRef.current = null;
+      }
+      setAgendaBoardStream(null);
+    }
+  }, [role, agendaEnabled]);
+
+  useEffect(() => {
+    agendaBoardCanvasRef.current?.paint({
+      title: agendaTitle,
+      showAgenda: showAgendaList,
+      showTimer: showBroadcastTimer,
+      items: agendaItems,
+      timerMode,
+      timerRemainingSec,
+      timerElapsedSec,
+      timerRunning,
+    });
+  }, [
+    agendaTitle,
+    showAgendaList,
+    showBroadcastTimer,
+    agendaItems,
+    timerMode,
+    timerRemainingSec,
+    timerElapsedSec,
+    timerRunning,
+    agendaBoardStream,
+  ]);
+
+  // 1 Hz Broadcast Timer tick (only active while timer is running or Agenda Board is in live Clock mode)
+  useEffect(() => {
+    const needsTick =
+      (timerRunning && timerMode !== 'clock') ||
+      (role === 'host' && agendaEnabled && timerMode === 'clock');
+    if (!needsTick) return;
+    const id = setInterval(() => {
+      const st = useCustomSourcesStore.getState();
+      if (st.timerRunning && st.timerMode !== 'clock') {
+        st.tickTimer();
+      } else if (agendaBoardCanvasRef.current && st.timerMode === 'clock') {
+        agendaBoardCanvasRef.current.paint({
+          title: st.agendaTitle,
+          showAgenda: st.showAgendaList,
+          showTimer: st.showBroadcastTimer,
+          items: st.agendaItems,
+          timerMode: st.timerMode,
+          timerRemainingSec: st.timerRemainingSec,
+          timerElapsedSec: st.timerElapsedSec,
+          timerRunning: st.timerRunning,
+        });
+      }
+    }, 1000);
+    return () => clearInterval(id);
+  }, [role, agendaEnabled, timerRunning, timerMode]);
+
+  // Auto-pin newly enabled custom broadcast sources into the active non-slate scene once their stream mounts
+  useEffect(() => {
+    if (role !== 'host') return;
+    const prev = prevCustomStreamsRef.current;
+    const newlyMounted: string[] = [];
+    const curMedia = Boolean(mediaSourceStream);
+    const curSlides = Boolean(slideDeckStream);
+    const curAgenda = Boolean(agendaBoardStream);
+    if (curMedia && !prev.media) newlyMounted.push(CUSTOM_SOURCE_IDS.media);
+    if (curSlides && !prev.slides) newlyMounted.push(CUSTOM_SOURCE_IDS.slides);
+    if (curAgenda && !prev.agenda) newlyMounted.push(CUSTOM_SOURCE_IDS.agenda);
+    prevCustomStreamsRef.current = { media: curMedia, slides: curSlides, agenda: curAgenda };
+
+    if (newlyMounted.length === 0) return;
+    const bState = useBroadcastStore.getState();
+    const active = bState.scenes.find((s) => s.id === bState.activeSceneId);
+    if (!active || active.isSlate) return;
+    for (const sourceId of newlyMounted) {
+      const latestScene = useBroadcastStore
+        .getState()
+        .scenes.find((s) => s.id === active.id);
+      if (latestScene && !latestScene.pinnedSourceIds.includes(sourceId)) {
+        useBroadcastStore.getState().toggleSourceInScene(active.id, sourceId, allSources);
+      }
+    }
+  }, [role, mediaSourceStream, slideDeckStream, agendaBoardStream, allSources]);
 
   // Keep Host ProgramCompositor synced with active scene, sources, overlays, viewer spotlight, and recording/live state
   useEffect(() => {
@@ -1294,6 +1574,19 @@ export default function App() {
         chatCanvasRef.current.dispose();
         chatCanvasRef.current = null;
       }
+      if (mediaSourceRef.current) {
+        mediaSourceRef.current.dispose();
+        mediaSourceRef.current = null;
+      }
+      if (slideDeckCanvasRef.current) {
+        slideDeckCanvasRef.current.dispose();
+        slideDeckCanvasRef.current = null;
+      }
+      if (agendaBoardCanvasRef.current) {
+        agendaBoardCanvasRef.current.dispose();
+        agendaBoardCanvasRef.current = null;
+      }
+      useCustomSourcesStore.getState().disposeAllMediaUrls();
       rtmp.stop();
       void irohSignal.dispose();
       signaling.dispose();
@@ -2137,12 +2430,34 @@ export default function App() {
     [allSources, isCoDirector, handleDispatchDirectorAction, notify]
   );
 
+  const handleToggleCustomSource = useCallback(
+    (kind: CustomSourceKind, enabled: boolean) => {
+      if (isCoDirector) {
+        handleDispatchDirectorAction({ kind: 'source:toggle_custom', sourceKind: kind, enabled });
+        return;
+      }
+      useCustomSourcesStore.getState().setCustomSourceEnabled(kind, enabled);
+      const labels: Record<CustomSourceKind, string> = {
+        media: 'Local Video Player',
+        slides: 'Slide Deck',
+        agenda: 'Live Agenda & Timer',
+      };
+      notify(
+        enabled
+          ? `${labels[kind]} added to active broadcast stage.`
+          : `${labels[kind]} removed from stage.`
+      );
+    },
+    [isCoDirector, handleDispatchDirectorAction, notify]
+  );
+
   // Host builds & broadcasts synchronized DirectorStateSnapshot to active Remote Managers
   const buildDirectorSnapshot = useCallback((): DirectorStateSnapshot => {
     const b = useBroadcastStore.getState();
     const d = useDirectorStore.getState();
     const g = useGovernanceStore.getState();
     const c = useStreamChatStore.getState();
+    const cs = useCustomSourcesStore.getState();
     const sourcesDesc: DirectorSourceDescriptor[] = allSources.map((s) => ({
       sourceId: s.sourceId,
       ownerPeerId: s.ownerPeerId,
@@ -2183,6 +2498,7 @@ export default function App() {
       twitchState: c.twitchState,
       youtubeTarget: c.youtubeTarget,
       youtubeState: c.youtubeState,
+      customSources: cs.getSnapshot(),
       recordingState,
       isLiveRtmp,
       remoteControlPaused: g.remoteControlPaused,
@@ -2359,6 +2675,30 @@ export default function App() {
     twitchState,
     youtubeTarget,
     youtubeState,
+    mediaEnabled,
+    mediaClips,
+    activeMediaClipId,
+    mediaPlaying,
+    mediaLoop,
+    mediaMuted,
+    mediaVolume,
+    mediaMixToBroadcast,
+    mediaAutoPlayOnStage,
+    slidesEnabled,
+    slides,
+    activeSlideIndex,
+    slideFitMode,
+    showSlideNumber,
+    agendaEnabled,
+    agendaTitle,
+    showAgendaList,
+    showBroadcastTimer,
+    agendaItems,
+    timerMode,
+    timerDurationSec,
+    timerRemainingSec,
+    timerElapsedSec,
+    timerRunning,
     recordingState,
     isLiveRtmp,
     broadcastDirectorSnapshot,
@@ -2631,6 +2971,8 @@ export default function App() {
             onDisconnectStreamChat={handleDisconnectStreamChat}
             onPinChatMessage={handlePinChatMessage}
             onToggleChatSceneSource={handleToggleChatSceneSource}
+            onToggleCustomSource={handleToggleCustomSource}
+            onNotify={notify}
             onOpenConnectModal={() => setConnectOpen(true)}
             onDisconnectPeer={handleDisconnectPeer}
             onOpenVault={() => setView('vault')}

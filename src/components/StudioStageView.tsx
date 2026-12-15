@@ -29,6 +29,7 @@ import {
 import { downloadTextFile } from '../engine/runtimeBridge';
 import type {
   ChatMessage,
+  CustomSourceKind,
   DirectorActionPayload,
   DirectorPermissions,
   DirectorStateSnapshot,
@@ -47,6 +48,7 @@ import type {
 } from '../core/types';
 import { QUALITY_PRESETS } from '../core/types';
 import { useBroadcastStore } from '../stores/useBroadcastStore';
+import { useCustomSourcesStore } from '../stores/useCustomSourcesStore';
 import { useRtmpStore } from '../stores/useRtmpStore';
 import { useStreamChatStore } from '../stores/useStreamChatStore';
 import { AutomationMcpPanel } from './AutomationMcpPanel';
@@ -57,10 +59,12 @@ import { OverlaysPanel } from './OverlaysPanel';
 import { ProgramStageCanvas } from './ProgramStageCanvas';
 import { RtmpPanel } from './RtmpPanel';
 import { SceneBar } from './SceneBar';
+import { SourcesPanel } from './SourcesPanel';
 import { UnifiedLiveChatPanel } from './UnifiedLiveChatPanel';
 
 type ConsoleTab =
   | 'peers'
+  | 'sources'
   | 'effects'
   | 'overlays'
   | 'rtmp'
@@ -119,6 +123,8 @@ interface StudioStageViewProps {
   onDisconnectStreamChat: (platform: StreamChatPlatform) => void;
   onPinChatMessage: (message: StreamChatMessage | null) => void;
   onToggleChatSceneSource: (enabled: boolean) => void;
+  onToggleCustomSource: (kind: CustomSourceKind, enabled: boolean) => void;
+  onNotify?: (msg: string) => void;
   onOpenConnectModal: () => void;
   onDisconnectPeer: (peerId: string) => void;
   onOpenVault: () => void;
@@ -176,6 +182,8 @@ export const StudioStageView: React.FC<StudioStageViewProps> = ({
   onDisconnectStreamChat,
   onPinChatMessage,
   onToggleChatSceneSource,
+  onToggleCustomSource,
+  onNotify,
   onOpenConnectModal,
   onDisconnectPeer,
   onOpenVault,
@@ -197,6 +205,9 @@ export const StudioStageView: React.FC<StudioStageViewProps> = ({
 
   const localPinnedChatMessage = useStreamChatStore((s) => s.pinnedMessage);
   const localStreamChatCount = useStreamChatStore((s) => s.messages.length);
+  const localMediaEnabled = useCustomSourcesStore((s) => s.mediaEnabled);
+  const localSlidesEnabled = useCustomSourcesStore((s) => s.slidesEnabled);
+  const localAgendaEnabled = useCustomSourcesStore((s) => s.agendaEnabled);
   const isLiveRtmp = useRtmpStore((s) => s.isLive);
 
   const activeScene = useMemo(
@@ -232,11 +243,20 @@ export const StudioStageView: React.FC<StudioStageViewProps> = ({
   const totalChatCount =
     chatMessages.length +
     (isManagerMode ? (remoteDirectorSnapshot?.streamMessages.length ?? 0) : localStreamChatCount);
+  const activeCustomSourcesCount = isManagerMode
+    ? Number(Boolean(remoteDirectorSnapshot?.customSources?.media.enabled)) +
+      Number(Boolean(remoteDirectorSnapshot?.customSources?.slides.enabled)) +
+      Number(Boolean(remoteDirectorSnapshot?.customSources?.agenda.enabled))
+    : Number(localMediaEnabled) + Number(localSlidesEnabled) + Number(localAgendaEnabled);
 
   const consoleTabs: Array<{ id: ConsoleTab; label: string }> =
     role === 'host'
       ? [
           { id: 'peers', label: `Peers (${peers.length})` },
+          {
+            id: 'sources',
+            label: activeCustomSourcesCount > 0 ? `Sources (${activeCustomSourcesCount})` : 'Sources',
+          },
           { id: 'effects', label: 'Effects' },
           { id: 'overlays', label: 'Overlays' },
           { id: 'rtmp', label: isLiveRtmp ? 'RTMP*' : 'RTMP' },
@@ -248,6 +268,10 @@ export const StudioStageView: React.FC<StudioStageViewProps> = ({
       : isManagerMode
         ? [
             { id: 'peers', label: `Sync (${peers.length})` },
+            {
+              id: 'sources',
+              label: activeCustomSourcesCount > 0 ? `Sources (${activeCustomSourcesCount})` : 'Sources',
+            },
             { id: 'overlays', label: 'Overlays' },
             { id: 'effects', label: 'Effects' },
             { id: 'markers', label: `Marks (${markers.length})` },
@@ -563,7 +587,19 @@ export const StudioStageView: React.FC<StudioStageViewProps> = ({
               </div>
             )}
 
-            {/* TAB 2: ON-DEVICE GOOGLE MEET-STYLE VIDEO & AUDIO EFFECTS */}
+            {/* TAB 2: CUSTOM BROADCAST SOURCES (VIDEO, SLIDES, AGENDA/TIMER) */}
+            {consoleTab === 'sources' && (role === 'host' || isManagerMode) && (
+              <SourcesPanel
+                isManagerMode={isManagerMode}
+                canControlSources={canDirectorProduction}
+                remoteCustomSources={remoteDirectorSnapshot?.customSources}
+                onDispatchDirectorAction={onDispatchDirectorAction}
+                onToggleCustomSource={onToggleCustomSource}
+                onNotify={onNotify}
+              />
+            )}
+
+            {/* TAB 3: ON-DEVICE GOOGLE MEET-STYLE VIDEO & AUDIO EFFECTS */}
             {consoleTab === 'effects' && <EffectsPanel localCameras={localCameras} />}
 
             {/* TAB 3: BROADCAST OVERLAYS (HOST & MANAGER CO-DIRECTOR) */}

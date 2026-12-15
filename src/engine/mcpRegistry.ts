@@ -1,15 +1,20 @@
 import type {
+  AgendaItemStatus,
   AudioEffectSettings,
+  BroadcastTimerMode,
+  CustomSourceKind,
   DirectorActionPayload,
   LowerThirdItem,
   MarkerCategory,
   PipCorner,
+  SlideFitMode,
   StreamChatPlatform,
   TransitionMode,
   VideoEffectSettings,
   VideoPresetId,
 } from '../core/types';
 import { useBroadcastStore } from '../stores/useBroadcastStore';
+import { useCustomSourcesStore } from '../stores/useCustomSourcesStore';
 import { useDirectorStore } from '../stores/useDirectorStore';
 import { useEffectsStore } from '../stores/useEffectsStore';
 import { useGovernanceStore } from '../stores/useGovernanceStore';
@@ -69,6 +74,12 @@ export const MCP_RESOURCES = [
     uri: 'fieldcast://studio/live_chat',
     name: 'Live Stream Chat',
     description: 'Recent Twitch and YouTube Live viewer chat messages and currently pinned on-air message.',
+    mimeType: 'application/json',
+  },
+  {
+    uri: 'fieldcast://studio/sources',
+    name: 'Virtual Broadcast Sources',
+    description: 'State of Local Video & B-Roll Player, Image/PDF Slide Deck, and Live Agenda & Broadcast Timer sources.',
     mimeType: 'application/json',
   },
 ];
@@ -385,6 +396,98 @@ export const MCP_TOOLS = [
       required: ['peerId'],
     },
   },
+  {
+    name: 'toggle_custom_source',
+    description: 'Enable or disable a virtual broadcast source on stage ("media" video player, "slides" deck, or "agenda" timer board).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        sourceKind: { type: 'string', enum: ['media', 'slides', 'agenda'] },
+        enabled: { type: 'boolean' },
+      },
+      required: ['sourceKind', 'enabled'],
+    },
+  },
+  {
+    name: 'control_video_source',
+    description: 'Control the Local Video & B-Roll Player (play, pause, restart, seek, loop, mute, volume, select clip).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        op: {
+          type: 'string',
+          enum: ['play', 'pause', 'restart', 'seek', 'set_loop', 'set_mute', 'set_volume', 'select_clip'],
+        },
+        clipId: { type: 'string', description: 'Clip ID or exact clip filename when op is select_clip.' },
+        timeSec: { type: 'number', description: 'Target timestamp in seconds when op is seek.' },
+        value: { description: 'Boolean (for loop/mute) or number 0..1 (for volume).' },
+      },
+      required: ['op'],
+    },
+  },
+  {
+    name: 'step_slide_deck',
+    description: 'Advance, rewind, jump to a 0-based slide index, or change framing on the Image/PDF Slide Deck source.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        op: { type: 'string', enum: ['next', 'prev', 'goto', 'set_fit', 'set_show_number'] },
+        index: { type: 'number', description: '0-based slide index when op is goto.' },
+        fitMode: { type: 'string', enum: ['contain', 'cover'] },
+        showNumber: { type: 'boolean' },
+      },
+      required: ['op'],
+    },
+  },
+  {
+    name: 'set_agenda_items',
+    description: 'Replace the Live Agenda title, visibility toggles, and/or talking-point topic list.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        title: { type: 'string' },
+        showAgenda: { type: 'boolean' },
+        showTimer: { type: 'boolean' },
+        items: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              text: { type: 'string' },
+              status: { type: 'string', enum: ['upcoming', 'active', 'done'] },
+            },
+            required: ['text'],
+          },
+        },
+      },
+    },
+  },
+  {
+    name: 'set_active_agenda_item',
+    description: 'Step to the next/previous topic, mark a topic active or done, or add/remove an agenda item.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        op: { type: 'string', enum: ['next', 'prev', 'set_active', 'toggle_done', 'add', 'remove'] },
+        itemId: { type: 'string' },
+        text: { type: 'string' },
+      },
+      required: ['op'],
+    },
+  },
+  {
+    name: 'control_broadcast_timer',
+    description: 'Start, pause, reset, change mode (countdown/stopwatch/clock), or set duration (seconds) of the Broadcast Timer.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        op: { type: 'string', enum: ['start', 'pause', 'reset', 'set_mode', 'set_duration'] },
+        mode: { type: 'string', enum: ['countdown', 'stopwatch', 'clock'] },
+        durationSec: { type: 'number' },
+      },
+      required: ['op'],
+    },
+  },
 ];
 
 function readResourcePayload(uri: string, ctx: ControlBusRuntimeContext): unknown | null {
@@ -474,6 +577,9 @@ function readResourcePayload(uri: string, ctx: ControlBusRuntimeContext): unknow
       pinnedMessage: sc.pinnedMessage,
       messages: sc.messages.slice(-60),
     };
+  }
+  if (uri === 'fieldcast://studio/sources') {
+    return useCustomSourcesStore.getState().getSnapshot();
   }
   return null;
 }
@@ -636,6 +742,65 @@ function mapToolToDirectorAction(
       return { kind: 'lifecycle:stop_rtmp' };
     case 'disconnect_peer':
       return { kind: 'people:disconnect', peerId: String(args.peerId || '') };
+    case 'toggle_custom_source': {
+      const sk =
+        args.sourceKind === 'media' || args.sourceKind === 'slides' || args.sourceKind === 'agenda'
+          ? (args.sourceKind as CustomSourceKind)
+          : 'agenda';
+      return { kind: 'source:toggle_custom', sourceKind: sk, enabled: Boolean(args.enabled) };
+    }
+    case 'control_video_source':
+      return {
+        kind: 'media:control',
+        op: String(args.op || 'play') as Extract<DirectorActionPayload, { kind: 'media:control' }>['op'],
+        clipId: typeof args.clipId === 'string' ? args.clipId : undefined,
+        timeSec: typeof args.timeSec === 'number' ? args.timeSec : undefined,
+        value:
+          typeof args.value === 'boolean' || typeof args.value === 'number'
+            ? args.value
+            : undefined,
+      };
+    case 'step_slide_deck':
+      return {
+        kind: 'slides:control',
+        op: String(args.op || 'next') as Extract<DirectorActionPayload, { kind: 'slides:control' }>['op'],
+        index: typeof args.index === 'number' ? args.index : undefined,
+        fitMode: (args.fitMode === 'cover' ? 'cover' : 'contain') as SlideFitMode,
+        showNumber: typeof args.showNumber === 'boolean' ? args.showNumber : undefined,
+      };
+    case 'set_agenda_items':
+      return {
+        kind: 'agenda:set_config',
+        title: typeof args.title === 'string' ? args.title : undefined,
+        showAgenda: typeof args.showAgenda === 'boolean' ? args.showAgenda : undefined,
+        showTimer: typeof args.showTimer === 'boolean' ? args.showTimer : undefined,
+        items: Array.isArray(args.items)
+          ? (args.items as Array<{ text?: unknown; status?: unknown }>).map((it) => ({
+              text: String(it?.text || ''),
+              status:
+                it?.status === 'active' || it?.status === 'done' || it?.status === 'upcoming'
+                  ? (it.status as AgendaItemStatus)
+                  : undefined,
+            }))
+          : undefined,
+      };
+    case 'set_active_agenda_item':
+      return {
+        kind: 'agenda:step_topic',
+        op: String(args.op || 'next') as Extract<DirectorActionPayload, { kind: 'agenda:step_topic' }>['op'],
+        itemId: typeof args.itemId === 'string' ? args.itemId : undefined,
+        text: typeof args.text === 'string' ? args.text : undefined,
+      };
+    case 'control_broadcast_timer':
+      return {
+        kind: 'timer:control',
+        op: String(args.op || 'start') as Extract<DirectorActionPayload, { kind: 'timer:control' }>['op'],
+        mode:
+          args.mode === 'stopwatch' || args.mode === 'clock' || args.mode === 'countdown'
+            ? (args.mode as BroadcastTimerMode)
+            : undefined,
+        durationSec: typeof args.durationSec === 'number' ? args.durationSec : undefined,
+      };
     default:
       return null;
   }
@@ -722,6 +887,7 @@ export async function handleMcpJsonRpcRequest(
         people: readResourcePayload('fieldcast://studio/people', ctx),
         overlays: readResourcePayload('fieldcast://studio/overlays', ctx),
         liveChat: readResourcePayload('fieldcast://studio/live_chat', ctx),
+        customSources: readResourcePayload('fieldcast://studio/sources', ctx),
       };
       return {
         jsonrpc: '2.0',

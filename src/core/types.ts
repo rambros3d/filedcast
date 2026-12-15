@@ -6,7 +6,15 @@ export type MarkerCategory = 'Highlight' | 'Cut' | 'Chapter' | 'Note';
 
 export type TrackKind = 'audio-wav' | 'video' | 'screen' | 'program';
 
-export type SourceKind = 'camera' | 'screen' | 'chat';
+export type SourceKind = 'camera' | 'screen' | 'chat' | 'media' | 'slides' | 'agenda';
+
+export type CustomSourceKind = 'media' | 'slides' | 'agenda';
+
+export const CUSTOM_SOURCE_IDS: Record<CustomSourceKind, string> = {
+  media: 'local-media-player',
+  slides: 'local-slide-deck',
+  agenda: 'local-agenda-board',
+};
 
 export type TransportKind = 'lan-zeroconf' | 'invite-link' | 'qr-ticket' | 'iroh-quic';
 
@@ -199,6 +207,71 @@ export interface StreamChatMessage {
   timestamp: number;
 }
 
+export type SlideFitMode = 'contain' | 'cover';
+
+export type AgendaItemStatus = 'upcoming' | 'active' | 'done';
+
+export type BroadcastTimerMode = 'countdown' | 'stopwatch' | 'clock';
+
+export interface MediaClipItem {
+  id: string;
+  name: string;
+  objectUrl: string;
+  durationSec: number;
+  mimeType: string;
+  sizeBytes: number;
+}
+
+export interface SlideItem {
+  id: string;
+  title: string;
+  previewUrl: string;
+  width: number;
+  height: number;
+  sourceType: 'image' | 'pdf';
+}
+
+export interface AgendaTopicItem {
+  id: string;
+  text: string;
+  status: AgendaItemStatus;
+}
+
+export interface CustomSourcesSnapshot {
+  media: {
+    enabled: boolean;
+    clips: Array<{ id: string; name: string; durationSec: number }>;
+    activeClipId: string | null;
+    playing: boolean;
+    loop: boolean;
+    muted: boolean;
+    volume: number;
+    mixAudioToBroadcast: boolean;
+    autoPlayOnStage: boolean;
+    currentTimeSec: number;
+    durationSec: number;
+  };
+  slides: {
+    enabled: boolean;
+    slides: Array<{ id: string; title: string; sourceType: 'image' | 'pdf' }>;
+    activeIndex: number;
+    fitMode: SlideFitMode;
+    showSlideNumber: boolean;
+  };
+  agenda: {
+    enabled: boolean;
+    title: string;
+    showAgenda: boolean;
+    showTimer: boolean;
+    items: AgendaTopicItem[];
+    timerMode: BroadcastTimerMode;
+    timerDurationSec: number;
+    timerRemainingSec: number;
+    timerElapsedSec: number;
+    timerRunning: boolean;
+  };
+}
+
 export type DirectorPermissionScope = 'production' | 'people' | 'interaction' | 'lifecycle';
 
 export interface DirectorPermissions {
@@ -271,6 +344,50 @@ export type DirectorActionPayload =
   | { kind: 'chat:disconnect_stream'; platform: StreamChatPlatform }
   | { kind: 'chat:pin_message'; messageId: string | null }
   | { kind: 'chat:toggle_scene_source'; enabled: boolean }
+  | { kind: 'source:toggle_custom'; sourceKind: CustomSourceKind; enabled: boolean }
+  | {
+      kind: 'media:control';
+      op:
+        | 'play'
+        | 'pause'
+        | 'restart'
+        | 'seek'
+        | 'set_loop'
+        | 'set_mute'
+        | 'set_volume'
+        | 'select_clip'
+        | 'set_auto_play'
+        | 'set_broadcast_audio';
+      clipId?: string;
+      timeSec?: number;
+      value?: boolean | number;
+    }
+  | {
+      kind: 'slides:control';
+      op: 'next' | 'prev' | 'goto' | 'set_fit' | 'set_show_number';
+      index?: number;
+      fitMode?: SlideFitMode;
+      showNumber?: boolean;
+    }
+  | {
+      kind: 'agenda:set_config';
+      title?: string;
+      showAgenda?: boolean;
+      showTimer?: boolean;
+      items?: Array<{ id?: string; text: string; status?: AgendaItemStatus }>;
+    }
+  | {
+      kind: 'agenda:step_topic';
+      op: 'next' | 'prev' | 'set_active' | 'toggle_done' | 'add' | 'remove';
+      itemId?: string;
+      text?: string;
+    }
+  | {
+      kind: 'timer:control';
+      op: 'start' | 'pause' | 'reset' | 'set_mode' | 'set_duration';
+      mode?: BroadcastTimerMode;
+      durationSec?: number;
+    }
   | { kind: 'lifecycle:start_recording' }
   | { kind: 'lifecycle:stop_recording' }
   | { kind: 'lifecycle:start_rtmp' }
@@ -303,6 +420,7 @@ export interface DirectorStateSnapshot {
   twitchState: StreamChatConnectionState;
   youtubeTarget: string;
   youtubeState: StreamChatConnectionState;
+  customSources: CustomSourcesSnapshot;
   recordingState: RecordingState;
   isLiveRtmp: boolean;
   remoteControlPaused: boolean;

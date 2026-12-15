@@ -1,5 +1,16 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Monitor, Camera, MicOff, VideoOff, Tv, Radio, MessageSquare } from 'lucide-react';
+import {
+  Monitor,
+  Camera,
+  MicOff,
+  VideoOff,
+  Tv,
+  Radio,
+  MessageSquare,
+  Film,
+  Presentation,
+  ListChecks,
+} from 'lucide-react';
 import { computeSceneGeometry } from '../core/sceneLayouts';
 import type {
   BroadcastScene,
@@ -107,6 +118,12 @@ const StageSlotVideo: React.FC<{
               <Monitor className="w-5 h-5 text-[#8B95A5]" />
             ) : source.kind === 'chat' ? (
               <MessageSquare className="w-5 h-5 text-[#8B95A5]" />
+            ) : source.kind === 'media' ? (
+              <Film className="w-5 h-5 text-[#8B95A5]" />
+            ) : source.kind === 'slides' ? (
+              <Presentation className="w-5 h-5 text-[#8B95A5]" />
+            ) : source.kind === 'agenda' ? (
+              <ListChecks className="w-5 h-5 text-[#8B95A5]" />
             ) : (
               initials
             )}
@@ -119,7 +136,13 @@ const StageSlotVideo: React.FC<{
                   ? 'Screen paused'
                   : source.kind === 'chat'
                     ? 'Chat feed idle'
-                    : 'Camera off'}
+                    : source.kind === 'media'
+                      ? 'Video idle'
+                      : source.kind === 'slides'
+                        ? 'Slide deck idle'
+                        : source.kind === 'agenda'
+                          ? 'Agenda board idle'
+                          : 'Camera off'}
               </span>
             </p>
           )}
@@ -135,11 +158,24 @@ const StageSlotVideo: React.FC<{
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 min-w-0">
             <span className="font-mono text-[9px] uppercase text-white/65 shrink-0">
-              {source.kind === 'screen' ? 'SCR' : source.kind === 'chat' ? 'CHAT' : 'CAM'}
+              {source.kind === 'screen'
+                ? 'SCR'
+                : source.kind === 'chat'
+                  ? 'CHAT'
+                  : source.kind === 'media'
+                    ? 'VID'
+                    : source.kind === 'slides'
+                      ? 'SLIDES'
+                      : source.kind === 'agenda'
+                        ? 'AGENDA'
+                        : 'CAM'}
             </span>
             <span className="text-white/40 text-[10px]" aria-hidden="true">·</span>
             <span className={`${isPip ? 'text-[11px]' : 'text-xs'} font-medium text-white truncate`}>
-              {source.kind === 'chat'
+              {source.kind === 'chat' ||
+              source.kind === 'media' ||
+              source.kind === 'slides' ||
+              source.kind === 'agenda'
                 ? source.label
                 : pairedOwnerName && isPip
                   ? source.ownerName
@@ -283,7 +319,7 @@ export const ProgramStageCanvas: React.FC<ProgramStageCanvasProps> = ({
               <StageSlotVideo
                 key={src.sourceId}
                 source={src}
-                fit={src.kind === 'screen' ? 'contain' : 'cover'}
+                fit={src.kind !== 'camera' ? 'contain' : 'cover'}
                 isPip={false}
                 getLocalAudioDb={getLocalAudioDb}
                 micMuted={micMuted}

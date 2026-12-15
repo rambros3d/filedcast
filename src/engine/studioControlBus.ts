@@ -1,17 +1,19 @@
-import type {
-  DirectorActionPayload,
-  DirectorActorType,
-  DirectorPermissionScope,
-  KnockRequest,
-  MarkerCategory,
-  MediaSourceItem,
-  PeerNode,
-  RecordingState,
-  SoundPad,
-  StreamChatPlatform,
-  StudioMarker,
+import {
+  CUSTOM_SOURCE_IDS,
+  type DirectorActionPayload,
+  type DirectorActorType,
+  type DirectorPermissionScope,
+  type KnockRequest,
+  type MarkerCategory,
+  type MediaSourceItem,
+  type PeerNode,
+  type RecordingState,
+  type SoundPad,
+  type StreamChatPlatform,
+  type StudioMarker,
 } from '../core/types';
 import { useBroadcastStore } from '../stores/useBroadcastStore';
+import { useCustomSourcesStore } from '../stores/useCustomSourcesStore';
 import { useDirectorStore } from '../stores/useDirectorStore';
 import { useEffectsStore } from '../stores/useEffectsStore';
 import { useGovernanceStore } from '../stores/useGovernanceStore';
@@ -77,6 +79,12 @@ export function getActionScope(action: DirectorActionPayload): DirectorPermissio
     case 'effects:set_video':
     case 'effects:set_audio':
     case 'chat:toggle_scene_source':
+    case 'source:toggle_custom':
+    case 'media:control':
+    case 'slides:control':
+    case 'agenda:set_config':
+    case 'agenda:step_topic':
+    case 'timer:control':
       return 'production';
 
     case 'people:set_mute':
@@ -457,6 +465,201 @@ export async function executeStudioControlAction(
         summary = action.enabled
           ? 'Enabled Live Chat Box as a scene source'
           : 'Removed Live Chat Box scene source';
+        break;
+      }
+
+      case 'source:toggle_custom': {
+        const cs = useCustomSourcesStore.getState();
+        cs.setCustomSourceEnabled(action.sourceKind, action.enabled);
+        const sourceId = CUSTOM_SOURCE_IDS[action.sourceKind];
+        if (action.enabled) {
+          const active = broadcast.scenes.find((s) => s.id === broadcast.activeSceneId);
+          if (active && !active.isSlate && !active.pinnedSourceIds.includes(sourceId)) {
+            broadcast.toggleSourceInScene(active.id, sourceId, ctx.allSources);
+          }
+        }
+        const label =
+          action.sourceKind === 'media'
+            ? 'Video & B-Roll Player'
+            : action.sourceKind === 'slides'
+              ? 'Slide Deck'
+              : 'Live Agenda & Timer';
+        summary = action.enabled
+          ? `Enabled ${label} on stage`
+          : `Disabled ${label} scene source`;
+        data = { sourceKind: action.sourceKind, sourceId, enabled: action.enabled };
+        break;
+      }
+
+      case 'media:control': {
+        const cs = useCustomSourcesStore.getState();
+        switch (action.op) {
+          case 'play':
+            if (!cs.activeMediaClipId) throw new Error('No local video clip loaded on Host.');
+            cs.setMediaPlaying(true);
+            summary = 'Started local video playback';
+            break;
+          case 'pause':
+            cs.setMediaPlaying(false);
+            summary = 'Paused local video playback';
+            break;
+          case 'restart':
+            if (!cs.activeMediaClipId) throw new Error('No local video clip loaded on Host.');
+            cs.requestMediaSeek(0);
+            cs.setMediaPlaying(true);
+            summary = 'Restarted local video clip from 00:00';
+            break;
+          case 'seek':
+            cs.requestMediaSeek(Math.max(0, Number(action.timeSec) || 0));
+            summary = `Seeked local video to ${Math.round(Number(action.timeSec) || 0)}s`;
+            break;
+          case 'set_loop':
+            cs.setMediaLoop(Boolean(action.value));
+            summary = action.value ? 'Enabled video clip looping' : 'Disabled video clip looping';
+            break;
+          case 'set_mute':
+            cs.setMediaMuted(Boolean(action.value));
+            summary = action.value ? 'Muted video clip audio' : 'Unmuted video clip audio';
+            break;
+          case 'set_volume': {
+            const vol = Math.max(0, Math.min(1, Number(action.value ?? 0.85)));
+            cs.setMediaVolume(vol);
+            summary = `Set video clip volume to ${Math.round(vol * 100)}%`;
+            break;
+          }
+          case 'set_auto_play':
+            cs.setMediaAutoPlayOnStage(Boolean(action.value));
+            summary = action.value
+              ? 'Enabled auto-play when video source goes on stage'
+              : 'Disabled video auto-play on stage';
+            break;
+          case 'set_broadcast_audio':
+            cs.setMediaMixToBroadcast(Boolean(action.value));
+            summary = action.value
+              ? 'Mixed video clip audio into broadcast master'
+              : 'Switched video clip audio to Host preview only';
+            break;
+          case 'select_clip': {
+            const clip = cs.mediaClips.find(
+              (c) => c.id === action.clipId || c.name.toLowerCase() === String(action.clipId || '').toLowerCase()
+            );
+            if (!clip) throw new Error(`Video clip "${action.clipId || ''}" not found.`);
+            cs.selectMediaClip(clip.id);
+            summary = `Selected video clip "${clip.name}"`;
+            data = { clipId: clip.id, name: clip.name };
+            break;
+          }
+        }
+        break;
+      }
+
+      case 'slides:control': {
+        const cs = useCustomSourcesStore.getState();
+        switch (action.op) {
+          case 'next':
+            if (cs.slides.length === 0) throw new Error('No slides loaded in Slide Deck.');
+            cs.stepSlide(1);
+            summary = `Advanced to slide ${useCustomSourcesStore.getState().activeSlideIndex + 1} of ${cs.slides.length}`;
+            break;
+          case 'prev':
+            if (cs.slides.length === 0) throw new Error('No slides loaded in Slide Deck.');
+            cs.stepSlide(-1);
+            summary = `Moved back to slide ${useCustomSourcesStore.getState().activeSlideIndex + 1} of ${cs.slides.length}`;
+            break;
+          case 'goto': {
+            if (cs.slides.length === 0) throw new Error('No slides loaded in Slide Deck.');
+            const idx = Math.max(0, Math.min(cs.slides.length - 1, Math.floor(Number(action.index) || 0)));
+            cs.setActiveSlideIndex(idx);
+            summary = `Jumped to slide ${idx + 1} of ${cs.slides.length}`;
+            break;
+          }
+          case 'set_fit':
+            cs.setSlideFitMode(action.fitMode === 'cover' ? 'cover' : 'contain');
+            summary = `Set slide framing to ${action.fitMode === 'cover' ? 'Fill' : 'Fit'}`;
+            break;
+          case 'set_show_number':
+            cs.setShowSlideNumber(Boolean(action.showNumber));
+            summary = action.showNumber ? 'Enabled slide counter overlay' : 'Hid slide counter overlay';
+            break;
+        }
+        data = { activeSlideIndex: useCustomSourcesStore.getState().activeSlideIndex };
+        break;
+      }
+
+      case 'agenda:set_config': {
+        const cs = useCustomSourcesStore.getState();
+        if (typeof action.title === 'string') cs.setAgendaTitle(action.title.trim().slice(0, 80) || 'Live Show Agenda');
+        if (typeof action.showAgenda === 'boolean') cs.setShowAgendaList(action.showAgenda);
+        if (typeof action.showTimer === 'boolean') cs.setShowBroadcastTimer(action.showTimer);
+        if (Array.isArray(action.items)) cs.setAgendaItems(action.items);
+        summary = 'Updated Live Agenda & Timer configuration';
+        break;
+      }
+
+      case 'agenda:step_topic': {
+        const cs = useCustomSourcesStore.getState();
+        switch (action.op) {
+          case 'next':
+            cs.stepAgendaTopic(1);
+            summary = 'Advanced to next agenda topic';
+            break;
+          case 'prev':
+            cs.stepAgendaTopic(-1);
+            summary = 'Moved back to previous agenda topic';
+            break;
+          case 'set_active':
+            if (!action.itemId) throw new Error('Agenda itemId is required.');
+            cs.setActiveAgendaItem(action.itemId);
+            summary = 'Updated active agenda topic';
+            break;
+          case 'toggle_done':
+            if (!action.itemId) throw new Error('Agenda itemId is required.');
+            cs.toggleAgendaItemDone(action.itemId);
+            summary = 'Toggled agenda topic completion';
+            break;
+          case 'add':
+            if (!action.text?.trim()) throw new Error('Agenda topic text cannot be empty.');
+            cs.addAgendaItem(action.text);
+            summary = `Added agenda topic "${action.text.trim().slice(0, 48)}"`;
+            break;
+          case 'remove':
+            if (!action.itemId) throw new Error('Agenda itemId is required.');
+            cs.removeAgendaItem(action.itemId);
+            summary = 'Removed agenda topic';
+            break;
+        }
+        break;
+      }
+
+      case 'timer:control': {
+        const cs = useCustomSourcesStore.getState();
+        switch (action.op) {
+          case 'start':
+            cs.setTimerRunning(true);
+            summary = 'Started broadcast timer';
+            break;
+          case 'pause':
+            cs.setTimerRunning(false);
+            summary = 'Paused broadcast timer';
+            break;
+          case 'reset':
+            cs.resetTimer();
+            summary = 'Reset broadcast timer';
+            break;
+          case 'set_mode': {
+            const mode =
+              action.mode === 'stopwatch' || action.mode === 'clock' ? action.mode : 'countdown';
+            cs.setTimerMode(mode);
+            summary = `Switched broadcast timer mode to ${mode}`;
+            break;
+          }
+          case 'set_duration': {
+            const secs = Math.max(10, Math.min(7200, Math.round(Number(action.durationSec) || 300)));
+            cs.setTimerDurationSec(secs);
+            summary = `Set countdown duration to ${secs}s`;
+            break;
+          }
+        }
         break;
       }
 

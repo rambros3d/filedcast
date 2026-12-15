@@ -17,6 +17,9 @@ import {
   ShieldCheck,
   ShieldOff,
   MessageSquare,
+  Film,
+  Presentation,
+  ListChecks,
   Lock,
 } from 'lucide-react';
 import { formatBitrate } from '../core/timebase';
@@ -92,7 +95,7 @@ const DirectorMonitorThumb: React.FC<{
         playsInline
         muted
         className={`w-full h-full ${
-          source.kind === 'screen' || source.kind === 'chat'
+          source.kind !== 'camera'
             ? 'object-contain bg-[#080A0D]'
             : 'object-cover'
         } ${source.isLocal && source.kind === 'camera' ? 'scale-x-[-1]' : ''} ${
@@ -107,6 +110,12 @@ const DirectorMonitorThumb: React.FC<{
               <Monitor className="w-4 h-4 text-[#8B95A5]" />
             ) : source.kind === 'chat' ? (
               <MessageSquare className="w-4 h-4 text-[#8B95A5]" />
+            ) : source.kind === 'media' ? (
+              <Film className="w-4 h-4 text-[#8B95A5]" />
+            ) : source.kind === 'slides' ? (
+              <Presentation className="w-4 h-4 text-[#8B95A5]" />
+            ) : source.kind === 'agenda' ? (
+              <ListChecks className="w-4 h-4 text-[#8B95A5]" />
             ) : (
               initials
             )}
@@ -117,7 +126,13 @@ const DirectorMonitorThumb: React.FC<{
               ? 'Screen paused'
               : source.kind === 'chat'
                 ? 'Live chat canvas'
-                : 'Camera off'}
+                : source.kind === 'media'
+                  ? 'Video source idle'
+                  : source.kind === 'slides'
+                    ? 'Slide deck idle'
+                    : source.kind === 'agenda'
+                      ? 'Agenda board idle'
+                      : 'Camera off'}
           </span>
         </div>
       )}
@@ -125,7 +140,17 @@ const DirectorMonitorThumb: React.FC<{
       {/* Top Scrim Metadata Overlay */}
       <div className="absolute top-0 inset-x-0 p-2.5 bg-gradient-to-b from-black/75 via-black/30 to-transparent flex items-center justify-between gap-2 pointer-events-none">
         <span className="font-mono text-[10px] text-white/90">
-          {source.kind === 'screen' ? 'SCREEN' : source.kind === 'chat' ? 'CHAT' : 'CAMERA'}
+          {source.kind === 'screen'
+            ? 'SCREEN'
+            : source.kind === 'chat'
+              ? 'CHAT'
+              : source.kind === 'media'
+                ? 'VIDEO'
+                : source.kind === 'slides'
+                  ? 'SLIDES'
+                  : source.kind === 'agenda'
+                    ? 'AGENDA'
+                    : 'CAMERA'}
           {onStage ? ' · ON STAGE' : ' · BACKSTAGE'}
         </span>
         {isBlanked && (
@@ -617,7 +642,12 @@ export const PeopleDirectorView: React.FC<PeopleDirectorViewProps> = ({
                 <div className="space-y-0.5 min-w-0">
                   <div className="flex items-center justify-between gap-2">
                     <h3 className="text-sm font-semibold text-slate-900 dark:text-[#F2F4F8] truncate">
-                      {src.kind === 'chat' ? src.label : src.ownerName}
+                      {src.kind === 'chat' ||
+                      src.kind === 'media' ||
+                      src.kind === 'slides' ||
+                      src.kind === 'agenda'
+                        ? src.label
+                        : src.ownerName}
                     </h3>
                     <span
                       className={`text-xs font-mono shrink-0 ${
@@ -626,11 +656,17 @@ export const PeopleDirectorView: React.FC<PeopleDirectorViewProps> = ({
                     >
                       {src.kind === 'chat'
                         ? 'Live Chat'
-                        : src.isLocal
-                          ? 'Host (You)'
-                          : isManager
-                            ? 'Manager'
-                            : 'Guest'}
+                        : src.kind === 'media'
+                          ? 'Video Clip'
+                          : src.kind === 'slides'
+                            ? 'Slide Deck'
+                            : src.kind === 'agenda'
+                              ? 'Agenda'
+                              : src.isLocal
+                                ? 'Host (You)'
+                                : isManager
+                                  ? 'Manager'
+                                  : 'Guest'}
                     </span>
                   </div>
                   <p className="text-xs font-mono tabular-nums text-slate-500 dark:text-[#8B95A5] truncate">
@@ -641,8 +677,11 @@ export const PeopleDirectorView: React.FC<PeopleDirectorViewProps> = ({
                             ? ` · ${formatBitrate(peer.sync.throughputBps)}`
                             : ''
                         }`
-                      : src.kind === 'chat'
-                        ? ' · Virtual Canvas Source'
+                      : src.kind === 'chat' ||
+                          src.kind === 'media' ||
+                          src.kind === 'slides' ||
+                          src.kind === 'agenda'
+                        ? ' · Virtual Studio Source'
                         : ' · Local Hardware'}
                     {isGuestSelfMuted ? ' · Self-Muted' : ''}
                   </p>

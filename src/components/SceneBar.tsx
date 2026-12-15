@@ -5,6 +5,9 @@ import {
   Camera,
   Monitor,
   MessageSquare,
+  Film,
+  Presentation,
+  ListChecks,
   Sparkles,
   CornerDownRight,
   Star,
@@ -61,12 +64,12 @@ const TemplateWireframeSvg: React.FC<{ rects: WireframeRect[]; active: boolean }
         ? active
           ? '#E11D48'
           : '#334155'
-        : r.kind === 'screen' || r.kind === 'chat'
+        : r.kind !== 'camera'
           ? '#1E293B'
           : '#1C2027';
       const stroke = r.isPip
         ? '#FDA4AF'
-        : r.kind === 'screen' || r.kind === 'chat'
+        : r.kind !== 'camera'
           ? '#38BDF8'
           : active
             ? '#E11D48'
@@ -154,7 +157,7 @@ export const SceneBar: React.FC<SceneBarProps> = ({
   }, [activeScene, effectiveSources]);
 
   const camCount = pinnedSources.filter((s) => s.kind === 'camera').length;
-  const scrCount = pinnedSources.filter((s) => s.kind === 'screen' || s.kind === 'chat').length;
+  const scrCount = pinnedSources.filter((s) => s.kind !== 'camera').length;
 
   const matchingTemplates = useMemo(() => {
     if (!activeScene || activeScene.isSlate) return [];
@@ -432,7 +435,9 @@ export const SceneBar: React.FC<SceneBarProps> = ({
                                 ? 'border-sky-500/60 bg-sky-500/10 text-slate-900 dark:text-[#F2F4F8]'
                                 : src.kind === 'chat'
                                   ? 'border-violet-500/60 bg-violet-500/10 text-slate-900 dark:text-[#F2F4F8]'
-                                  : 'border-[#E11D48]/60 bg-[#E11D48]/10 text-slate-900 dark:text-[#F2F4F8]'
+                                  : src.kind === 'media' || src.kind === 'slides' || src.kind === 'agenda'
+                                    ? 'border-emerald-500/60 bg-emerald-500/10 text-slate-900 dark:text-[#F2F4F8]'
+                                    : 'border-[#E11D48]/60 bg-[#E11D48]/10 text-slate-900 dark:text-[#F2F4F8]'
                               : 'border-slate-200 dark:border-[#262B34] bg-white dark:bg-[#14171C] text-slate-500 dark:text-[#8B95A5]'
                           }`}
                         >
@@ -446,14 +451,35 @@ export const SceneBar: React.FC<SceneBarProps> = ({
                               <Monitor className="w-3 h-3 text-sky-500 shrink-0" />
                             ) : src.kind === 'chat' ? (
                               <MessageSquare className="w-3 h-3 text-violet-400 shrink-0" />
+                            ) : src.kind === 'media' ? (
+                              <Film className="w-3 h-3 text-emerald-500 shrink-0" />
+                            ) : src.kind === 'slides' ? (
+                              <Presentation className="w-3 h-3 text-emerald-500 shrink-0" />
+                            ) : src.kind === 'agenda' ? (
+                              <ListChecks className="w-3 h-3 text-emerald-500 shrink-0" />
                             ) : (
                               <Camera className="w-3 h-3 text-[#E11D48] shrink-0" />
                             )}
                             <span className="font-mono text-[10px] uppercase opacity-75">
-                              {src.kind === 'screen' ? 'SCR' : src.kind === 'chat' ? 'CHAT' : 'CAM'}
+                              {src.kind === 'screen'
+                                ? 'SCR'
+                                : src.kind === 'chat'
+                                  ? 'CHAT'
+                                  : src.kind === 'media'
+                                    ? 'VID'
+                                    : src.kind === 'slides'
+                                      ? 'SLIDES'
+                                      : src.kind === 'agenda'
+                                        ? 'AGENDA'
+                                        : 'CAM'}
                             </span>
                             <span className="font-medium max-w-[140px] truncate">
-                              {src.kind === 'chat' ? src.label : `${src.ownerName} · ${src.label}`}
+                              {src.kind === 'chat' ||
+                              src.kind === 'media' ||
+                              src.kind === 'slides' ||
+                              src.kind === 'agenda'
+                                ? src.label
+                                : `${src.ownerName} · ${src.label}`}
                             </span>
                           </button>
                           {isPinned && !isHero && pinnedSources.length > 1 && (
