@@ -12,6 +12,7 @@ import {
   disconnectYoutubeOAuthAccount,
   fetchYoutubeAccountBroadcasts,
   fetchYoutubeOAuthStatus,
+  fetchYoutubePublicScheduledStreams,
   resolveYoutubeAccountIngest,
   type YoutubeOAuthAccountSummary,
 } from '../engine/youtubeAccountsClient';
@@ -137,6 +138,7 @@ interface RtmpState {
   accounts: StreamAccount[];
   broadcastsByAccountId: Record<string, ScheduledBroadcast[]>;
   broadcastLoadingByAccountId: Record<string, boolean>;
+  broadcastLoadedOnceByAccountId: Record<string, boolean>;
   broadcastErrorByAccountId: Record<string, string | null>;
   youtubeOAuthConfigured: boolean;
   youtubeOAuthRedirectUri: string;
@@ -154,11 +156,12 @@ interface RtmpState {
     label: string;
     rtmpUrl: string;
     streamKey: string;
+    channelHandle?: string;
     enabled?: boolean;
   }) => StreamAccount;
   updateManualAccount: (
     accountId: string,
-    patch: Partial<Pick<StreamAccount, 'label' | 'rtmpUrl' | 'streamKey'>>
+    patch: Partial<Pick<StreamAccount, 'label' | 'rtmpUrl' | 'streamKey' | 'channelHandle'>>
   ) => void;
   removeAccount: (accountId: string) => Promise<void>;
   toggleAccountEnabled: (accountId: string) => void;
@@ -199,6 +202,7 @@ export const useRtmpStore = create<RtmpState>((set, get) => ({
   accounts: initialManualAccounts,
   broadcastsByAccountId: initialLocalBroadcasts,
   broadcastLoadingByAccountId: {},
+  broadcastLoadedOnceByAccountId: {},
   broadcastErrorByAccountId: {},
   youtubeOAuthConfigured: false,
   youtubeOAuthRedirectUri: '',
@@ -210,11 +214,13 @@ export const useRtmpStore = create<RtmpState>((set, get) => ({
   bridgeStatusMessage: null,
 
   addManualAccount: (input) => {
+    const cleanHandle = input.channelHandle?.trim() || undefined;
     const newAccount: StreamAccount = {
       id: `acc-${crypto.randomUUID().slice(0, 8)}`,
       platform: input.platform,
       authMode: 'manual',
       label: input.label.trim(),
+      channelHandle: cleanHandle,
       rtmpUrl: input.rtmpUrl.trim(),
       streamKey: input.streamKey.trim(),
       enabled: input.enabled ?? true,
@@ -235,8 +241,14 @@ export const useRtmpStore = create<RtmpState>((set, get) => ({
 
   updateManualAccount: (accountId, patch) => {
     set((state) => {
+      const normalizedPatch = {
+        ...patch,
+        ...(patch.channelHandle !== undefined
+          ? { channelHandle: patch.channelHandle.trim() || undefined }
+          : {}),
+      };
       const nextAccounts = state.accounts.map((acc) =>
-        acc.id === accountId && acc.authMode === 'manual' ? { ...acc, ...patch } : acc
+        acc.id === accountId && acc.authMode === 'manual' ? { ...acc, ...normalizedPatch } : acc
       );
       savePersistedManualAccounts(nextAccounts);
       return {
@@ -340,7 +352,15 @@ export const useRtmpStore = create<RtmpState>((set, get) => ({
 
   loadBroadcastsForAccount: async (accountId) => {
     const account = get().accounts.find((a) => a.id === accountId);
-    if (!account || account.authMode !== 'oauth') return;
+    if (!account) return;
+
+    const canFetchOAuth = account.authMode === 'oauth';
+    const canFetchPublicHandle =
+      account.authMode === 'manual' &&
+      account.platform === 'YouTube' &&
+      Boolean(account.channelHandle?.trim());
+
+    if (!canFetchOAuth && !canFetchPublicHandle) return;
 
     set((state) => ({
       broadcastLoadingByAccountId: { ...state.broadcastLoadingByAccountId, [accountId]: true },
@@ -348,30 +368,81 @@ export const useRtmpStore = create<RtmpState>((set, get) => ({
     }));
 
     try {
-      const broadcasts = await fetchYoutubeAccountBroadcasts(accountId);
-      set((state) => {
-        const nextMap = { ...state.broadcastsByAccountId, [accountId]: broadcasts };
-        // Preserve existing selection if still present, else keep null (Default Stream)
-        const currentAcc = state.accounts.find((a) => a.id === accountId);
-        const validSelected =
-          currentAcc?.selectedBroadcastId &&
-          broadcasts.some((b) => b.id === currentAcc.selectedBroadcastId)
-            ? currentAcc.selectedBroadcastId
-            : null;
-        const nextAccounts = state.accounts.map((a) =>
-          a.id === accountId ? { ...a, selectedBroadcastId: validSelected } : a
-        );
-        return {
-          accounts: nextAccounts,
-          broadcastsByAccountId: nextMap,
-          broadcastLoadingByAccountId: { ...state.broadcastLoadingByAccountId, [accountId]: false },
-          targets: deriveTargets(nextAccounts, nextMap),
-        };
-      });
+      if (canFetchOAuth) {
+        const broadcasts = await fetchYoutubeAccountBroadcasts(accountId);
+        set((state) => {
+          const nextMap = { ...state.broadcastsByAccountId, [accountId]: broadcasts };
+          const currentAcc = state.accounts.find((a) => a.id === accountId);
+          const validSelected =
+            currentAcc?.selectedBroadcastId &&
+            broadcasts.some((b) => b.id === currentAcc.selectedBroadcastId)
+              ? currentAcc.selectedBroadcastId
+              : null;
+          const nextAccounts = state.accounts.map((a) =>
+            a.id === accountId ? { ...a, selectedBroadcastId: validSelected } : a
+          );
+          return {
+            accounts: nextAccounts,
+            broadcastsByAccountId: nextMap,
+            broadcastLoadingByAccountId: {
+              ...state.broadcastLoadingByAccountId,
+              [accountId]: false,
+            },
+            broadcastLoadedOnceByAccountId: {
+              ...state.broadcastLoadedOnceByAccountId,
+              [accountId]: true,
+            },
+            targets: deriveTargets(nextAccounts, nextMap),
+          };
+        });
+      } else if (canFetchPublicHandle && account.channelHandle) {
+        const result = await fetchYoutubePublicScheduledStreams(accountId, account.channelHandle);
+        set((state) => {
+          const existingLocals = (state.broadcastsByAccountId[accountId] || []).filter(
+            (b) => b.source === 'local'
+          );
+          const merged = [...result.broadcasts, ...existingLocals];
+          const nextMap = { ...state.broadcastsByAccountId, [accountId]: merged };
+          const currentAcc = state.accounts.find((a) => a.id === accountId);
+          const validSelected =
+            currentAcc?.selectedBroadcastId &&
+            merged.some((b) => b.id === currentAcc.selectedBroadcastId)
+              ? currentAcc.selectedBroadcastId
+              : null;
+          const nextAccounts = state.accounts.map((a) =>
+            a.id === accountId
+              ? {
+                  ...a,
+                  selectedBroadcastId: validSelected,
+                  channelHandle: result.channelHandle || a.channelHandle,
+                  avatarUrl: a.avatarUrl || result.avatarUrl,
+                }
+              : a
+          );
+          savePersistedManualAccounts(nextAccounts);
+          return {
+            accounts: nextAccounts,
+            broadcastsByAccountId: nextMap,
+            broadcastLoadingByAccountId: {
+              ...state.broadcastLoadingByAccountId,
+              [accountId]: false,
+            },
+            broadcastLoadedOnceByAccountId: {
+              ...state.broadcastLoadedOnceByAccountId,
+              [accountId]: true,
+            },
+            targets: deriveTargets(nextAccounts, nextMap),
+          };
+        });
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to load YouTube broadcasts.';
       set((state) => ({
         broadcastLoadingByAccountId: { ...state.broadcastLoadingByAccountId, [accountId]: false },
+        broadcastLoadedOnceByAccountId: {
+          ...state.broadcastLoadedOnceByAccountId,
+          [accountId]: true,
+        },
         broadcastErrorByAccountId: { ...state.broadcastErrorByAccountId, [accountId]: msg },
       }));
     }

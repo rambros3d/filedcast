@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Home,
   Layers,
@@ -14,6 +14,7 @@ import {
   Users,
 } from 'lucide-react';
 import type { PeerRole } from '../core/types';
+import { getInitials } from '../stores/useAccountStore';
 
 export type SidebarViewId =
   | 'home'
@@ -39,6 +40,10 @@ interface AppSidebarProps {
   darkMode: boolean;
   onToggleTheme: () => void;
   onOpenConnectModal: () => void;
+  accountName: string;
+  accountProfilePic: string | null;
+  accountTagline: string;
+  onOpenAccountSettings: () => void;
 }
 
 interface NavItemConfig {
@@ -64,7 +69,16 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
   darkMode,
   onToggleTheme,
   onOpenConnectModal,
+  accountName,
+  accountProfilePic,
+  accountTagline,
+  onOpenAccountSettings,
 }) => {
+  const [avatarError, setAvatarError] = useState(false);
+
+  useEffect(() => {
+    setAvatarError(false);
+  }, [accountProfilePic]);
   const topItems: NavItemConfig[] = [
     { id: 'home', label: 'Home', icon: <Home className="w-[18px] h-[18px] shrink-0" /> },
     {
@@ -234,8 +248,56 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
           </div>
         </nav>
 
-        {/* Bottom Utility Stack: Invite Peers / Join Room + Light/Dark */}
+        {/* Bottom Utility Stack: Account Profile + Invite Peers / Join Room + Light/Dark */}
         <div className="p-2 border-t border-slate-200 dark:border-[#262B34] space-y-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={onOpenAccountSettings}
+            title={
+              collapsed
+                ? accountTagline
+                  ? `${accountName || 'Account'} · ${accountTagline}`
+                  : accountName || 'Account'
+                : 'Edit account details'
+            }
+            aria-label="Open account settings"
+            className={`w-full rounded-md flex items-center text-left transition-colors hover:bg-slate-50 dark:hover:bg-[#171B22] cursor-pointer ${
+              collapsed ? 'justify-center p-1.5' : 'px-2.5 py-2 gap-2.5'
+            }`}
+          >
+            <div className="w-8 h-8 rounded-full border border-slate-200 dark:border-[#2C3340] bg-slate-100 dark:bg-[#1C212A] overflow-hidden flex items-center justify-center shrink-0">
+              {accountProfilePic && !avatarError ? (
+                <img
+                  src={accountProfilePic}
+                  alt={accountName ? `${accountName} avatar` : 'Account avatar'}
+                  referrerPolicy="no-referrer"
+                  onError={() => setAvatarError(true)}
+                  className="w-full h-full object-cover"
+                />
+              ) : (
+                <span className="font-display text-xs font-bold text-slate-800 dark:text-[#F2F4F8] select-none">
+                  {getInitials(accountName)}
+                </span>
+              )}
+            </div>
+            {!collapsed && (
+              <div className="min-w-0 flex-1">
+                <p className="text-xs font-semibold text-slate-900 dark:text-[#F2F4F8] truncate">
+                  {accountName || 'Account'}
+                </p>
+                {accountTagline ? (
+                  <p className="text-[11px] text-slate-500 dark:text-[#8B95A5] truncate">
+                    {accountTagline}
+                  </p>
+                ) : (
+                  <p className="text-[11px] text-slate-400 dark:text-[#6E7787] truncate">
+                    Account settings
+                  </p>
+                )}
+              </div>
+            )}
+          </button>
+
           <button
             type="button"
             onClick={onOpenConnectModal}

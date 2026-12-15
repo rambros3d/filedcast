@@ -29,6 +29,7 @@ import {
   resolveYoutubeBroadcastIngest,
   upsertYoutubeAccountInSession,
 } from './server/youtubeOAuth.ts';
+import { fetchPublicYoutubeScheduledStreams } from './server/youtubePublicStreams.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = 3000;
@@ -164,6 +165,10 @@ const CreateYoutubeBroadcastSchema = z.object({
 
 const ResolveYoutubeIngestSchema = z.object({
   broadcastId: z.string().trim().max(128).nullable().optional(),
+});
+
+const PublicYoutubeScheduledSchema = z.object({
+  channelHandle: z.string().trim().min(2, 'Enter a YouTube @handle or channel ID').max(120),
 });
 
 function isLoopbackIp(addr: string | undefined): boolean {
@@ -1153,6 +1158,31 @@ async function startServer() {
       res.status(400).json({
         ok: false,
         error: err instanceof Error ? err.message : 'Failed to resolve YouTube stream ingest.',
+      });
+    }
+  });
+
+  app.post('/api/youtube/public-scheduled', async (req, res) => {
+    const parsed = PublicYoutubeScheduledSchema.safeParse(req.body || {});
+    if (!parsed.success) {
+      res.status(400).json({
+        ok: false,
+        broadcasts: [],
+        error: parsed.error.issues[0]?.message || 'Provide a valid YouTube @handle.',
+      });
+      return;
+    }
+    try {
+      const result = await fetchPublicYoutubeScheduledStreams(parsed.data.channelHandle);
+      res.status(result.ok ? 200 : 400).json(result);
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        broadcasts: [],
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Failed to load public upcoming YouTube streams.',
       });
     }
   });

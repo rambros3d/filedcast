@@ -63,6 +63,7 @@ export const RtmpPanel: React.FC<RtmpPanelProps> = ({
   const [label, setLabel] = useState('');
   const [rtmpUrl, setRtmpUrl] = useState('');
   const [streamKey, setStreamKey] = useState('');
+  const [channelHandle, setChannelHandle] = useState('');
   const [showKey, setShowKey] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [oauthBusy, setOauthBusy] = useState(false);
@@ -72,6 +73,7 @@ export const RtmpPanel: React.FC<RtmpPanelProps> = ({
   const [editLabel, setEditLabel] = useState('');
   const [editRtmpUrl, setEditRtmpUrl] = useState('');
   const [editStreamKey, setEditStreamKey] = useState('');
+  const [editChannelHandle, setEditChannelHandle] = useState('');
   const [editShowKey, setEditShowKey] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -91,6 +93,7 @@ export const RtmpPanel: React.FC<RtmpPanelProps> = ({
   const openAddComposer = () => {
     setFormError(null);
     setStreamKey('');
+    setChannelHandle('');
     setShowKey(false);
     setEditingAccountId(null);
     setConfirmDeleteId(null);
@@ -102,10 +105,11 @@ export const RtmpPanel: React.FC<RtmpPanelProps> = ({
     setLabel(suggestAccountLabel(platform));
     setRtmpUrl(RTMP_PLATFORM_DEFAULTS[platform].rtmpUrl);
     setStreamKey('');
+    setChannelHandle('');
     setShowKey(false);
     setFormError(null);
     if (platform === 'YouTube') {
-      setYoutubeMethod(youtubeOAuthConfigured ? 'oauth' : 'oauth');
+      setYoutubeMethod(youtubeOAuthConfigured ? 'oauth' : 'manual');
     }
     setComposerStep('configure');
   };
@@ -114,6 +118,7 @@ export const RtmpPanel: React.FC<RtmpPanelProps> = ({
     setComposerStep('closed');
     setFormError(null);
     setStreamKey('');
+    setChannelHandle('');
     setOauthBusy(false);
   };
 
@@ -153,18 +158,23 @@ export const RtmpPanel: React.FC<RtmpPanelProps> = ({
       label,
       rtmpUrl,
       streamKey,
+      channelHandle: selectedPlatform === 'YouTube' ? channelHandle : '',
     });
     if (!parsed.success) {
       setFormError(parsed.error.issues[0]?.message || 'Check account name, RTMP URL, and stream key.');
       return;
     }
-    addManualAccount({
+    const created = addManualAccount({
       platform: parsed.data.platform,
       label: parsed.data.label,
       rtmpUrl: parsed.data.rtmpUrl,
       streamKey: parsed.data.streamKey,
+      channelHandle: parsed.data.channelHandle || undefined,
       enabled: true,
     });
+    if (created.platform === 'YouTube' && created.channelHandle) {
+      void loadBroadcastsForAccount(created.id);
+    }
     onNotify?.(`Added ${parsed.data.platform} account "${parsed.data.label}".`);
     handleCloseComposer();
   };
@@ -174,6 +184,7 @@ export const RtmpPanel: React.FC<RtmpPanelProps> = ({
     setEditLabel(acc.label);
     setEditRtmpUrl(acc.rtmpUrl);
     setEditStreamKey(acc.streamKey);
+    setEditChannelHandle(acc.channelHandle || '');
     setEditShowKey(false);
     setEditError(null);
     setConfirmDeleteId(null);
@@ -186,6 +197,7 @@ export const RtmpPanel: React.FC<RtmpPanelProps> = ({
       label: editLabel,
       rtmpUrl: editRtmpUrl,
       streamKey: editStreamKey,
+      channelHandle: acc.platform === 'YouTube' ? editChannelHandle : '',
     });
     if (!parsed.success) {
       setEditError(parsed.error.issues[0]?.message || 'Check account details.');
@@ -195,7 +207,11 @@ export const RtmpPanel: React.FC<RtmpPanelProps> = ({
       label: parsed.data.label,
       rtmpUrl: parsed.data.rtmpUrl,
       streamKey: parsed.data.streamKey,
+      channelHandle: acc.platform === 'YouTube' ? parsed.data.channelHandle : undefined,
     });
+    if (acc.platform === 'YouTube' && parsed.data.channelHandle) {
+      void loadBroadcastsForAccount(acc.id);
+    }
     setEditingAccountId(null);
     setEditError(null);
     onNotify?.(`Updated "${parsed.data.label}".`);
@@ -487,6 +503,24 @@ export const RtmpPanel: React.FC<RtmpPanelProps> = ({
                     </div>
                   </div>
 
+                  {selectedPlatform === 'YouTube' && (
+                    <div className="space-y-1">
+                      <label className="block text-[11px] font-medium text-slate-700 dark:text-[#A0A8B8]">
+                        YouTube Channel Handle (Optional)
+                      </label>
+                      <input
+                        type="text"
+                        value={channelHandle}
+                        onChange={(e) => setChannelHandle(e.target.value)}
+                        placeholder="@yourchannel or https://youtube.com/@yourchannel"
+                        className="w-full px-3 py-2 rounded-md border border-slate-300 dark:border-[#262B34] bg-white dark:bg-[#14171C] font-mono text-xs text-slate-900 dark:text-[#F2F4F8] focus:outline-none focus:border-slate-500"
+                      />
+                      <p className="text-[11px] text-slate-500 dark:text-[#8B95A5]">
+                        Optional — lets Studio fetch public upcoming scheduled streams without Google OAuth.
+                      </p>
+                    </div>
+                  )}
+
                   {formError && <p className="text-xs text-[#E11D48]">{formError}</p>}
 
                   <div className="flex items-center gap-2 pt-1">
@@ -630,12 +664,17 @@ export const RtmpPanel: React.FC<RtmpPanelProps> = ({
                       </div>
                     ) : (
                       <>
-                        {acc.authMode === 'oauth' ? (
+                        {(acc.authMode === 'oauth' ||
+                          (acc.platform === 'YouTube' && Boolean(acc.channelHandle?.trim()))) && (
                           <button
                             type="button"
                             disabled={isRefreshing}
                             onClick={() => void loadBroadcastsForAccount(acc.id)}
-                            title="Refresh scheduled YouTube streams"
+                            title={
+                              acc.authMode === 'oauth'
+                                ? 'Refresh scheduled YouTube streams'
+                                : 'Refresh public upcoming YouTube streams'
+                            }
                             aria-label={`Refresh streams for ${acc.label}`}
                             className="p-1.5 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-[#F2F4F8] disabled:opacity-40 cursor-pointer"
                           >
@@ -643,7 +682,8 @@ export const RtmpPanel: React.FC<RtmpPanelProps> = ({
                               className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin' : ''}`}
                             />
                           </button>
-                        ) : (
+                        )}
+                        {acc.authMode === 'manual' && (
                           <button
                             type="button"
                             disabled={isLive}
@@ -716,6 +756,15 @@ export const RtmpPanel: React.FC<RtmpPanelProps> = ({
                         )}
                       </button>
                     </div>
+                    {acc.platform === 'YouTube' && (
+                      <input
+                        type="text"
+                        value={editChannelHandle}
+                        onChange={(e) => setEditChannelHandle(e.target.value)}
+                        placeholder="YouTube @handle (optional — loads public upcoming streams)"
+                        className="w-full px-2.5 py-1.5 rounded-md border border-slate-300 dark:border-[#262B34] bg-white dark:bg-[#14171C] font-mono text-xs text-slate-900 dark:text-[#F2F4F8]"
+                      />
+                    )}
                     {editError && <p className="text-[11px] text-[#E11D48]">{editError}</p>}
                     <div className="flex items-center gap-2">
                       <button

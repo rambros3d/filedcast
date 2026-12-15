@@ -60,6 +60,7 @@ import {
   type ControlBusRuntimeContext,
 } from './engine/studioControlBus';
 import { VideoEffectPipeline } from './engine/videoEffects';
+import { useAccountStore } from './stores/useAccountStore';
 import { useBroadcastStore } from './stores/useBroadcastStore';
 import {
   useConnectionHistoryStore,
@@ -74,6 +75,7 @@ import { useRtmpStore } from './stores/useRtmpStore';
 import { useStreamChatStore } from './stores/useStreamChatStore';
 import { AppSidebar, type SidebarViewId } from './components/AppSidebar';
 import { ConnectPeerModal } from './components/ConnectPeerModal';
+import { FirstStartupOnboarding } from './components/FirstStartupOnboarding';
 import { GreenRoomView } from './components/GreenRoomView';
 import { GuestCallView } from './components/GuestCallView';
 import { GuestKnockScreen, type GuestKnockStatus } from './components/GuestKnockScreen';
@@ -154,7 +156,7 @@ export default function App() {
   const [view, setView] = useState<AppView>(hasInviteUrl ? 'guest-knock' : 'home');
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [sourcesCategory, setSourcesCategory] = useState<SourcesCategory>('videos');
-  const [settingsCategory, setSettingsCategory] = useState<SettingsCategory>('vault');
+  const [settingsCategory, setSettingsCategory] = useState<SettingsCategory>('account');
   const [greenRoomGuestTarget, setGreenRoomGuestTarget] = useState('');
   const [darkMode, setDarkMode] = useState(true);
   const [connectOpen, setConnectOpen] = useState(false);
@@ -170,12 +172,15 @@ export default function App() {
     }
   }, [view]);
 
-  // Studio Identity & Role Preferences (defaults to Guest unless Host was saved)
+  // Local Account Profile & Studio Role Preferences
+  const displayName = useAccountStore((s) => s.name);
+  const accountProfilePic = useAccountStore((s) => s.profilePic);
+  const accountTagline = useAccountStore((s) => s.tagline);
+  const accountOnboarded = useAccountStore((s) => s.onboarded);
+  const setDisplayName = useAccountStore((s) => s.setDisplayName);
+  const completeOnboarding = useAccountStore((s) => s.completeOnboarding);
+
   const [roomCode, setRoomCode] = useState(() => initialInvite?.roomCode || makeRoomCode());
-  const [displayName, setDisplayName] = useState(
-    () =>
-      localStorage.getItem('fc_name') || (initialRole === 'host' ? 'Studio Host' : 'Studio Guest')
-  );
   const [roomTitle, setRoomTitle] = useState(() => generateFunRoomName());
   const [role, setRole] = useState<PeerRole>(initialRole);
   const [qualityPreset, setQualityPreset] = useState<QualityPresetId>('1080p-wav');
@@ -380,7 +385,6 @@ export default function App() {
       const cleanCode = nextCode.trim().toUpperCase() || roomCode;
       setRole('host');
       useGovernanceStore.getState().resetRemoteManagerSession();
-      setDisplayName((cur) => (cur === 'Studio Guest' ? 'Studio Host' : cur));
       setRoomTitle(cleanTitle);
       setRoomCode(cleanCode);
       try {
@@ -401,7 +405,6 @@ export default function App() {
   const handleStartAsGuestFromHome = useCallback((joinInput: string) => {
     setRole('guest');
     useGovernanceStore.getState().resetRemoteManagerSession();
-    setDisplayName((cur) => (cur === 'Studio Host' ? 'Studio Guest' : cur));
     setGreenRoomGuestTarget(joinInput.trim());
     setView('greenroom');
   }, []);
@@ -410,7 +413,6 @@ export default function App() {
     if (entry.role === 'host') {
       setRole('host');
       useGovernanceStore.getState().resetRemoteManagerSession();
-      setDisplayName((cur) => (cur === 'Studio Guest' ? 'Studio Host' : cur));
       setRoomTitle(entry.roomTitle);
       setRoomCode(entry.roomCode);
       try {
@@ -422,7 +424,6 @@ export default function App() {
     } else {
       setRole('guest');
       useGovernanceStore.getState().resetRemoteManagerSession();
-      setDisplayName((cur) => (cur === 'Studio Host' ? 'Studio Guest' : cur));
       setPendingManagerToken(entry.managerToken || null);
       pendingManagerTokenRef.current = entry.managerToken || null;
       setGreenRoomGuestTarget(entry.irohTicket || entry.roomCode);
@@ -433,7 +434,6 @@ export default function App() {
   const handleSelectLanPeerFromHome = useCallback((peer: LanAnnouncement) => {
     setRole('guest');
     useGovernanceStore.getState().resetRemoteManagerSession();
-    setDisplayName((cur) => (cur === 'Studio Host' ? 'Studio Guest' : cur));
     setGreenRoomGuestTarget(peer.irohTicket || peer.roomCode);
     setView('greenroom');
   }, []);
@@ -609,10 +609,6 @@ export default function App() {
     if (darkMode) root.classList.add('dark');
     else root.classList.remove('dark');
   }, [darkMode]);
-
-  useEffect(() => {
-    localStorage.setItem('fc_name', displayName);
-  }, [displayName]);
 
   useEffect(() => {
     localStorage.setItem('fc_room', roomTitle);
@@ -2882,6 +2878,18 @@ export default function App() {
     setView('settings');
   }, []);
 
+  if (!accountOnboarded) {
+    return (
+      <FirstStartupOnboarding
+        initialName={displayName}
+        onComplete={(chosenName) => {
+          completeOnboarding(chosenName);
+          notify(`Welcome, ${chosenName}.`);
+        }}
+      />
+    );
+  }
+
   return (
     <div className="min-h-screen flex flex-col md:flex-row bg-[#F7F8FA] text-[#0F172A] dark:bg-[#0E1013] dark:text-[#F2F4F8]">
       {/* Collapsible Left Sidebar (Replaces Top Bar Completely; Auto-Collapses in Studio) */}
@@ -2901,6 +2909,10 @@ export default function App() {
           darkMode={darkMode}
           onToggleTheme={() => setDarkMode((d) => !d)}
           onOpenConnectModal={() => setConnectOpen(true)}
+          accountName={displayName}
+          accountProfilePic={accountProfilePic}
+          accountTagline={accountTagline}
+          onOpenAccountSettings={() => handleOpenSettingsCategory('account')}
         />
       )}
 

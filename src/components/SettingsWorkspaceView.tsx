@@ -8,6 +8,7 @@ import {
   RefreshCw,
   Server,
   Shield,
+  User,
   Wifi,
 } from 'lucide-react';
 import { getHostTransportSummary } from '../core/transportPolicy';
@@ -16,11 +17,12 @@ import type { IrohSignalStatusSnapshot } from '../engine/irohWasmSignaling';
 import { useGovernanceStore } from '../stores/useGovernanceStore';
 import { useNetworkStore } from '../stores/useNetworkStore';
 import { useRtmpStore } from '../stores/useRtmpStore';
+import { AccountSettingsPanel } from './AccountSettingsPanel';
 import { AutomationMcpPanel } from './AutomationMcpPanel';
 import { RtmpPanel } from './RtmpPanel';
 import { VaultView } from './VaultView';
 
-export type SettingsCategory = 'vault' | 'stream' | 'mcp' | 'network';
+export type SettingsCategory = 'account' | 'vault' | 'stream' | 'mcp' | 'network';
 
 interface SettingsWorkspaceViewProps {
   role: PeerRole;
@@ -53,7 +55,7 @@ interface SettingsCategoryItem {
 export const SettingsWorkspaceView: React.FC<SettingsWorkspaceViewProps> = ({
   role,
   canAccessStudio,
-  initialCategory = 'vault',
+  initialCategory = 'account',
   vaultRefreshToken,
   runtime,
   irohTicket,
@@ -78,7 +80,7 @@ export const SettingsWorkspaceView: React.FC<SettingsWorkspaceViewProps> = ({
   // Guard host-only tabs if user switches to Guest role
   useEffect(() => {
     if (!isHost && (category === 'stream' || category === 'mcp')) {
-      setCategory('vault');
+      setCategory('account');
     }
   }, [isHost, category]);
 
@@ -136,6 +138,12 @@ export const SettingsWorkspaceView: React.FC<SettingsWorkspaceViewProps> = ({
     : irohSignalStatus.ticket || '';
 
   const allCategories: SettingsCategoryItem[] = [
+    {
+      id: 'account',
+      label: 'Account',
+      subtitle: 'Name, profile photo & tagline',
+      icon: <User className="w-4 h-4 shrink-0" />,
+    },
     {
       id: 'vault',
       label: 'Vault',
@@ -264,7 +272,7 @@ export const SettingsWorkspaceView: React.FC<SettingsWorkspaceViewProps> = ({
             Settings
           </h1>
           <p className="text-xs text-slate-500 dark:text-[#8B95A5] mt-0.5">
-            Recordings, streams, automation, and network.
+            Account, recordings, streams, and network.
           </p>
         </div>
 
@@ -328,13 +336,15 @@ export const SettingsWorkspaceView: React.FC<SettingsWorkspaceViewProps> = ({
                 {activeCategoryMeta.label}
               </h2>
               <p className="text-xs text-slate-500 dark:text-[#8B95A5] mt-1">
-                {category === 'vault'
-                  ? 'Review, play back, and export lossless local WAV audio, HD video, and timestamp markers.'
-                  : category === 'stream'
-                    ? 'Add YouTube, Twitch, Kick, or Custom RTMP accounts (including multiple channels per platform) and configure output bitrate.'
-                    : category === 'mcp'
-                      ? 'Connect local AI coding or production agents via MCP and manage Co-Director permissions.'
-                      : 'Choose strict LAN-only operation or serverless P2P WAN relay transport.'}
+                {category === 'account'
+                  ? 'Manage your display name, optional profile picture, and tagline stored locally on this device.'
+                  : category === 'vault'
+                    ? 'Review, play back, and export lossless local WAV audio, HD video, and timestamp markers.'
+                    : category === 'stream'
+                      ? 'Add YouTube, Twitch, Kick, or Custom RTMP accounts (including multiple channels per platform) and configure output bitrate.'
+                      : category === 'mcp'
+                        ? 'Connect local AI coding or production agents via MCP and manage Co-Director permissions.'
+                        : 'Choose strict LAN-only operation or serverless P2P WAN relay transport.'}
               </p>
             </div>
             <button
@@ -346,6 +356,9 @@ export const SettingsWorkspaceView: React.FC<SettingsWorkspaceViewProps> = ({
               <span>{canAccessStudio ? 'Studio' : 'Call'}</span>
             </button>
           </div>
+
+          {/* SECTION 0: ACCOUNT */}
+          {category === 'account' && <AccountSettingsPanel onNotify={onNotify} />}
 
           {/* SECTION 1: VAULT */}
           {category === 'vault' && (

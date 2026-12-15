@@ -13,6 +13,7 @@ export const RtmpTargetInputSchema = z.object({
   label: z.string().trim().min(1, 'Account name is required').max(64),
   rtmpUrl: RtmpUrlSchema,
   streamKey: z.string().trim().min(4, 'Stream key must be at least 4 characters').max(256),
+  channelHandle: z.string().trim().max(120).optional().default(''),
 });
 
 export const ScheduledBroadcastInputSchema = z.object({

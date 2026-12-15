@@ -57,6 +57,7 @@ export const StudioStreamPanel: React.FC<StudioStreamPanelProps> = ({
   const accounts = useRtmpStore((s) => s.accounts);
   const broadcastsByAccountId = useRtmpStore((s) => s.broadcastsByAccountId);
   const broadcastLoadingByAccountId = useRtmpStore((s) => s.broadcastLoadingByAccountId);
+  const broadcastLoadedOnceByAccountId = useRtmpStore((s) => s.broadcastLoadedOnceByAccountId);
   const broadcastErrorByAccountId = useRtmpStore((s) => s.broadcastErrorByAccountId);
   const videoBitrateKbps = useRtmpStore((s) => s.videoBitrateKbps);
   const bridgeStatusMessage = useRtmpStore((s) => s.bridgeStatusMessage);
@@ -86,11 +87,16 @@ export const StudioStreamPanel: React.FC<StudioStreamPanelProps> = ({
     void syncYoutubeOAuthAccounts();
   }, [syncYoutubeOAuthAccounts]);
 
-  // Auto-fetch scheduled broadcasts for armed OAuth YouTube accounts once per session
+  // Auto-fetch scheduled broadcasts for armed YouTube OAuth or manual handle-linked YouTube accounts
   useEffect(() => {
     for (const acc of accounts) {
-      if (acc.authMode === 'oauth' && acc.enabled && !loadedOAuthIdsRef.current.has(acc.id)) {
-        loadedOAuthIdsRef.current.add(acc.id);
+      const canAutoLoad =
+        acc.enabled &&
+        (acc.authMode === 'oauth' ||
+          (acc.platform === 'YouTube' && Boolean(acc.channelHandle?.trim())));
+      const loadKey = `${acc.id}:${acc.channelHandle || ''}`;
+      if (canAutoLoad && !loadedOAuthIdsRef.current.has(loadKey)) {
+        loadedOAuthIdsRef.current.add(loadKey);
         void loadBroadcastsForAccount(acc.id);
       }
     }
@@ -214,7 +220,13 @@ export const StudioStreamPanel: React.FC<StudioStreamPanelProps> = ({
         <div className="divide-y divide-slate-200 dark:divide-[#262B34] rounded-lg border border-slate-200 dark:border-[#262B34] bg-slate-50/70 dark:bg-[#191D24]">
           {accounts.map((acc) => {
             const broadcasts: ScheduledBroadcast[] = broadcastsByAccountId[acc.id] || [];
+            const remoteBroadcasts = broadcasts.filter((b) => b.source !== 'local');
+            const localBroadcasts = broadcasts.filter((b) => b.source === 'local');
+            const canFetchRemote =
+              acc.authMode === 'oauth' ||
+              (acc.platform === 'YouTube' && Boolean(acc.channelHandle?.trim()));
             const isLoading = Boolean(broadcastLoadingByAccountId[acc.id]);
+            const loadedOnce = Boolean(broadcastLoadedOnceByAccountId[acc.id]);
             const loadError = broadcastErrorByAccountId[acc.id];
             const selectedBroadcast = acc.selectedBroadcastId
               ? broadcasts.find((b) => b.id === acc.selectedBroadcastId) || null
@@ -240,6 +252,7 @@ export const StudioStreamPanel: React.FC<StudioStreamPanelProps> = ({
                       <div className="text-[11px] text-slate-500 dark:text-[#8B95A5] truncate">
                         {acc.platform === 'Custom' ? 'Custom RTMP' : acc.platform} ·{' '}
                         {acc.authMode === 'oauth' ? 'OAuth' : 'Manual Key'}
+                        {acc.channelHandle ? ` · ${acc.channelHandle}` : ''}
                       </div>
                     </div>
                   </label>
@@ -281,15 +294,29 @@ export const StudioStreamPanel: React.FC<StudioStreamPanelProps> = ({
                             ? 'Default Channel Stream Key'
                             : 'Default Account Stream Key'}
                         </option>
-                        {broadcasts.length > 0 && (
+                        {remoteBroadcasts.length > 0 && (
                           <optgroup
                             label={
                               acc.authMode === 'oauth'
                                 ? 'Scheduled YouTube Live Streams'
-                                : 'Saved Scheduled Streams'
+                                : 'Public Upcoming on YouTube'
                             }
                           >
-                            {broadcasts.map((b) => (
+                            {remoteBroadcasts.map((b) => (
+                              <option key={b.id} value={b.id}>
+                                {b.title}
+                                {b.scheduledStartTime
+                                  ? ` (${formatScheduledLabel(b.scheduledStartTime)})`
+                                  : b.lifeCycleStatus === 'live'
+                                    ? ' (Live Now)'
+                                    : ''}
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
+                        {localBroadcasts.length > 0 && (
+                          <optgroup label="Saved Local Streams">
+                            {localBroadcasts.map((b) => (
                               <option key={b.id} value={b.id}>
                                 {b.title}
                                 {b.scheduledStartTime
@@ -302,12 +329,16 @@ export const StudioStreamPanel: React.FC<StudioStreamPanelProps> = ({
                         <option value="__create_new__">+ Create New Stream...</option>
                       </select>
 
-                      {acc.authMode === 'oauth' && (
+                      {canFetchRemote && (
                         <button
                           type="button"
                           disabled={isLoading || effectiveLiveRtmp}
                           onClick={() => void loadBroadcastsForAccount(acc.id)}
-                          title="Reload scheduled broadcasts from YouTube"
+                          title={
+                            acc.authMode === 'oauth'
+                              ? 'Reload scheduled broadcasts from YouTube'
+                              : 'Reload public upcoming streams from YouTube'
+                          }
                           aria-label={`Reload broadcasts for ${acc.label}`}
                           className="p-1.5 rounded-md border border-slate-200 dark:border-[#2C3340] bg-white dark:bg-[#12151A] text-slate-500 hover:text-slate-900 dark:hover:text-[#F2F4F8] disabled:opacity-40 shrink-0 cursor-pointer"
                         >
@@ -329,12 +360,27 @@ export const StudioStreamPanel: React.FC<StudioStreamPanelProps> = ({
                       )}
                     </div>
 
-                    {/* Loading / Error State for YouTube Broadcasts */}
+                    {/* Loading / Error / Empty Public Schedule State */}
                     {isLoading && (
                       <p className="text-[11px] text-slate-500 dark:text-[#8B95A5]">
-                        Loading scheduled YouTube broadcasts...
+                        {acc.authMode === 'oauth'
+                          ? 'Loading scheduled YouTube broadcasts...'
+                          : `Checking public upcoming streams for ${acc.channelHandle}...`}
                       </p>
                     )}
+
+                    {!isLoading &&
+                      !loadError &&
+                      loadedOnce &&
+                      acc.authMode === 'manual' &&
+                      acc.platform === 'YouTube' &&
+                      Boolean(acc.channelHandle?.trim()) &&
+                      remoteBroadcasts.length === 0 && (
+                        <p className="text-[11px] text-slate-500 dark:text-[#8B95A5]">
+                          No public upcoming streams found for {acc.channelHandle}. Only public
+                          scheduled streams appear without Google OAuth.
+                        </p>
+                      )}
 
                     {loadError && (
                       <div className="flex items-start justify-between gap-2 text-[11px] text-[#E11D48]">

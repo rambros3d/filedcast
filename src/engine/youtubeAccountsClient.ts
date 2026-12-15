@@ -271,3 +271,59 @@ export async function resolveYoutubeAccountIngest(
     streamTitle: data.streamTitle,
   };
 }
+
+export async function fetchYoutubePublicScheduledStreams(
+  accountId: string,
+  channelHandle: string
+): Promise<{
+  channelTitle?: string;
+  channelHandle?: string;
+  avatarUrl?: string;
+  broadcasts: ScheduledBroadcast[];
+}> {
+  if (isStaticWebOnlyHost()) {
+    throw new Error(
+      'Public YouTube schedule lookup requires the Fieldcast server runtime. Add a saved stream preset manually instead.'
+    );
+  }
+  const res = await fetch('/api/youtube/public-scheduled', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ channelHandle }),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    channelTitle?: string;
+    channelHandle?: string;
+    avatarUrl?: string;
+    broadcasts?: Array<{
+      id: string;
+      videoId: string;
+      title: string;
+      description: string;
+      privacyStatus: 'public';
+      scheduledStartTime: string | null;
+      lifeCycleStatus: 'upcoming' | 'live';
+    }>;
+    error?: string;
+  };
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || 'Could not load public upcoming streams for that channel.');
+  }
+  return {
+    channelTitle: data.channelTitle,
+    channelHandle: data.channelHandle,
+    avatarUrl: data.avatarUrl,
+    broadcasts: (data.broadcasts || []).map((b) => ({
+      id: b.id,
+      accountId,
+      source: 'youtube-public',
+      videoId: b.videoId,
+      title: b.title,
+      description: b.description,
+      privacyStatus: 'public',
+      scheduledStartTime: b.scheduledStartTime,
+      lifeCycleStatus: b.lifeCycleStatus,
+    })),
+  };
+}

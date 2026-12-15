@@ -466,7 +466,8 @@ export interface StreamAccount {
 export interface ScheduledBroadcast {
   id: string;
   accountId: string;
-  source: 'youtube-api' | 'local';
+  source: 'youtube-api' | 'youtube-public' | 'local';
+  videoId?: string;
   title: string;
   description: string;
   privacyStatus: StreamPrivacyStatus;
