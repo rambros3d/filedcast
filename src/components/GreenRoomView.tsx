@@ -78,6 +78,7 @@ interface GreenRoomViewProps {
   lanPeers: LanAnnouncement[];
   onJoinLanPeer: (peer: LanAnnouncement) => Promise<void>;
   onGuestQuickJoin: (roomOrTicketInput: string) => Promise<void>;
+  initialGuestTarget?: string;
   onOpenConnectModal: () => void;
   onEnterStudio: () => void;
 }
@@ -123,13 +124,20 @@ export const GreenRoomView: React.FC<GreenRoomViewProps> = ({
   lanPeers,
   onJoinLanPeer,
   onGuestQuickJoin,
+  initialGuestTarget,
   onOpenConnectModal,
   onEnterStudio,
 }) => {
   const [openPopover, setOpenPopover] = useState<DockPopover>(null);
-  const [guestTargetInput, setGuestTargetInput] = useState('');
+  const [guestTargetInput, setGuestTargetInput] = useState(initialGuestTarget || '');
   const [joiningBusy, setJoiningBusy] = useState(false);
   const dockRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (initialGuestTarget !== undefined) {
+      setGuestTargetInput(initialGuestTarget);
+    }
+  }, [initialGuestTarget]);
 
   const activePreset = QUALITY_PRESETS[qualityPreset];
   const nearbyHosts = lanPeers.filter((p) => p.role === 'host');

@@ -145,6 +145,9 @@ export interface BroadcastScene {
   slateTitle?: string;
   slateSubtitle?: string;
   countdownSec?: number;
+  slateBackgroundColor?: string;
+  slateBackgroundImageUrl?: string;
+  slateBackgroundImageName?: string;
 }
 
 export interface LowerThirdItem {
@@ -320,7 +323,12 @@ export type DirectorActionPayload =
   | {
       kind: 'scene:update_slate';
       sceneId: string;
-      patch: Partial<Pick<BroadcastScene, 'slateTitle' | 'slateSubtitle' | 'countdownSec'>>;
+      patch: Partial<
+        Pick<
+          BroadcastScene,
+          'slateTitle' | 'slateSubtitle' | 'countdownSec' | 'slateBackgroundColor'
+        >
+      >;
     }
   | { kind: 'transition:set'; mode: TransitionMode }
   | { kind: 'overlay:toggle_lower_third'; id: string }

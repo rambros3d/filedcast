@@ -40,6 +40,9 @@ interface ProgramStageCanvasProps {
   isLiveRtmp: boolean;
   getLocalAudioDb: () => number;
   micMuted: boolean;
+  onToggleCamera?: () => void;
+  onAddScreenShare?: () => void;
+  onOpenSources?: () => void;
 }
 
 const StageSlotVideo: React.FC<{
@@ -214,10 +217,18 @@ export const ProgramStageCanvas: React.FC<ProgramStageCanvasProps> = ({
   isLiveRtmp,
   getLocalAudioDb,
   micMuted,
+  onToggleCamera,
+  onAddScreenShare,
+  onOpenSources,
 }) => {
   const guestReturnVideoRef = useRef<HTMLVideoElement | null>(null);
   const [countdownLeft, setCountdownLeft] = useState(activeScene.countdownSec || 300);
   const [fadeKey, setFadeKey] = useState(activeScene.id);
+  const [slateImgError, setSlateImgError] = useState(false);
+
+  useEffect(() => {
+    setSlateImgError(false);
+  }, [activeScene.slateBackgroundImageUrl, activeScene.id]);
 
   // Sync countdown timer when Starting Soon slate activates
   useEffect(() => {
@@ -343,9 +354,33 @@ export const ProgramStageCanvas: React.FC<ProgramStageCanvasProps> = ({
         } ${transitionMode === 'fade' ? 'transition-opacity duration-300' : ''}`}
       >
         {activeScene.isSlate ? (
-          /* Branded Slate Surface */
-          <div className="absolute inset-0 bg-gradient-to-br from-[#0F131A] via-[#131823] to-[#0B0D11] flex flex-col justify-between p-10 text-[#F2F4F8]">
-            <div className="flex items-center justify-between">
+          /* Customizable Branded Waiting / Intermission Slate Surface */
+          <div
+            className="absolute inset-0 flex flex-col justify-between p-10 text-[#F2F4F8]"
+            style={{ backgroundColor: activeScene.slateBackgroundColor || '#0F131A' }}
+          >
+            {activeScene.slateBackgroundImageUrl && !slateImgError ? (
+              <>
+                <img
+                  src={activeScene.slateBackgroundImageUrl}
+                  alt={activeScene.slateTitle || activeScene.name}
+                  referrerPolicy="no-referrer"
+                  onError={() => setSlateImgError(true)}
+                  className="absolute inset-0 w-full h-full object-cover pointer-events-none"
+                />
+                <div
+                  className="absolute inset-0 bg-gradient-to-br from-black/80 via-black/50 to-black/75 pointer-events-none"
+                  aria-hidden="true"
+                />
+              </>
+            ) : (
+              <div
+                className="absolute inset-0 bg-gradient-to-br from-white/[0.03] via-transparent to-black/35 pointer-events-none"
+                aria-hidden="true"
+              />
+            )}
+
+            <div className="relative z-10 flex items-center justify-between">
               <div className="font-mono text-xs uppercase tracking-[0.2em] text-[#FB7185]">
                 {activeScene.slateKind === 'starting-soon'
                   ? 'LIVE BROADCAST STARTING SOON'
@@ -353,35 +388,66 @@ export const ProgramStageCanvas: React.FC<ProgramStageCanvasProps> = ({
                     ? 'STUDIO INTERMISSION'
                     : 'BROADCAST CONCLUDED'}
               </div>
-              <div className="font-mono text-xs text-[#8B95A5]">{roomTitle}</div>
+              <div className="font-mono text-xs text-white/75">{roomTitle}</div>
             </div>
 
-            <div className="space-y-3 max-w-2xl">
+            <div className="relative z-10 space-y-3 max-w-2xl">
               <h2 className="font-display text-4xl sm:text-5xl font-semibold tracking-tight text-white">
                 {activeScene.slateTitle || activeScene.name}
               </h2>
-              <p className="text-base sm:text-lg text-[#94A3B8]">
+              <p className="text-base sm:text-lg text-white/80">
                 {activeScene.slateSubtitle || 'Fieldcast Studio Live'}
               </p>
               {activeScene.slateKind === 'starting-soon' && (
-                <div className="pt-4 font-mono text-5xl sm:text-6xl font-semibold tabular-nums text-[#F2F4F8]">
+                <div className="pt-4 font-mono text-5xl sm:text-6xl font-semibold tabular-nums text-white">
                   {formatMmSs(countdownLeft)}
                 </div>
               )}
             </div>
 
-            <div className="flex items-center justify-between text-xs font-mono text-[#64748B] border-t border-white/10 pt-4">
-              <span>FIELDCAST STUDIO · HOST-STAR P2P</span>
-              <span>48kHz LOSSLESS LOCAL ISO</span>
+            <div className="relative z-10 flex items-center justify-between text-xs font-mono text-white/60 border-t border-white/15 pt-4">
+              <span>FIELDCAST STUDIO</span>
+              <span>LOCAL HD & 48kHz MASTER</span>
             </div>
           </div>
         ) : computedSlots.length === 0 ? (
           <div className="absolute inset-0 flex flex-col items-center justify-center text-center p-6 text-[#8B95A5]">
-            <Camera className="w-8 h-8 mb-2 opacity-60" />
-            <p className="text-sm font-medium text-[#F2F4F8]">No sources pinned to {activeScene.name}</p>
-            <p className="text-xs mt-1">
-              Toggle cameras or screen shares in the Scene Layout Deck below to compose this stage.
+            <Camera className="w-8 h-8 mb-3 opacity-60" />
+            <p className="text-sm font-semibold text-[#F2F4F8]">
+              Nothing on stage in {activeScene.name} yet
             </p>
+            <p className="text-xs mt-1 max-w-sm">
+              Add your camera, share your screen, or bring in videos, slides, and agendas from Sources.
+            </p>
+            <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+              {onToggleCamera && (
+                <button
+                  type="button"
+                  onClick={onToggleCamera}
+                  className="px-3.5 py-2 text-xs font-medium rounded-md bg-white text-[#0E1013] hover:opacity-90 whitespace-nowrap cursor-pointer"
+                >
+                  Toggle Camera
+                </button>
+              )}
+              {onAddScreenShare && (
+                <button
+                  type="button"
+                  onClick={onAddScreenShare}
+                  className="px-3.5 py-2 text-xs font-medium rounded-md border border-white/20 text-white hover:bg-white/10 whitespace-nowrap cursor-pointer"
+                >
+                  Share Screen
+                </button>
+              )}
+              {onOpenSources && (
+                <button
+                  type="button"
+                  onClick={onOpenSources}
+                  className="px-3.5 py-2 text-xs font-medium rounded-md border border-white/20 text-white hover:bg-white/10 whitespace-nowrap cursor-pointer"
+                >
+                  Open Sources
+                </button>
+              )}
+            </div>
           </div>
         ) : (
           /* Computed Multi-Layer Camera + Screen Slots */

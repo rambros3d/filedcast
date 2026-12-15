@@ -1,0 +1,270 @@
+import React from 'react';
+import {
+  HardDrive,
+  Home,
+  Layers,
+  Moon,
+  PanelLeftClose,
+  PanelLeftOpen,
+  PhoneCall,
+  Radio,
+  SlidersHorizontal,
+  Sun,
+  UserPlus,
+  Users,
+} from 'lucide-react';
+import type { PeerRole } from '../core/types';
+
+export type SidebarViewId = 'home' | 'greenroom' | 'studio' | 'sources' | 'people' | 'call' | 'vault';
+
+interface AppSidebarProps {
+  activeView: SidebarViewId;
+  collapsed: boolean;
+  onToggleCollapse: () => void;
+  onNavigate: (view: SidebarViewId) => void;
+  role: PeerRole;
+  canAccessStudio: boolean;
+  peopleCount: number;
+  knocksCount: number;
+  activeSourcesCount: number;
+  isLiveOrRecording: boolean;
+  darkMode: boolean;
+  onToggleTheme: () => void;
+  onOpenConnectModal: () => void;
+}
+
+interface NavItemConfig {
+  id: SidebarViewId;
+  label: string;
+  meta?: string;
+  alert?: boolean;
+  icon: React.ReactNode;
+}
+
+export const AppSidebar: React.FC<AppSidebarProps> = ({
+  activeView,
+  collapsed,
+  onToggleCollapse,
+  onNavigate,
+  role,
+  canAccessStudio,
+  peopleCount,
+  knocksCount,
+  activeSourcesCount,
+  isLiveOrRecording,
+  darkMode,
+  onToggleTheme,
+  onOpenConnectModal,
+}) => {
+  const navItems: NavItemConfig[] = canAccessStudio
+    ? [
+        { id: 'home', label: 'Home', icon: <Home className="w-[18px] h-[18px] shrink-0" /> },
+        {
+          id: 'greenroom',
+          label: 'Green Room',
+          icon: <SlidersHorizontal className="w-[18px] h-[18px] shrink-0" />,
+        },
+        {
+          id: 'studio',
+          label: 'Studio',
+          meta: isLiveOrRecording ? 'LIVE' : undefined,
+          alert: isLiveOrRecording,
+          icon: <Radio className="w-[18px] h-[18px] shrink-0" />,
+        },
+        {
+          id: 'sources',
+          label: 'Sources',
+          meta: activeSourcesCount > 0 ? String(activeSourcesCount) : undefined,
+          icon: <Layers className="w-[18px] h-[18px] shrink-0" />,
+        },
+        {
+          id: 'people',
+          label: 'People',
+          meta: knocksCount > 0 ? `${knocksCount} waiting` : peopleCount > 0 ? String(peopleCount) : undefined,
+          alert: knocksCount > 0,
+          icon: <Users className="w-[18px] h-[18px] shrink-0" />,
+        },
+        { id: 'vault', label: 'Vault', icon: <HardDrive className="w-[18px] h-[18px] shrink-0" /> },
+      ]
+    : [
+        { id: 'home', label: 'Home', icon: <Home className="w-[18px] h-[18px] shrink-0" /> },
+        {
+          id: 'greenroom',
+          label: 'Green Room',
+          icon: <SlidersHorizontal className="w-[18px] h-[18px] shrink-0" />,
+        },
+        { id: 'call', label: 'Call', icon: <PhoneCall className="w-[18px] h-[18px] shrink-0" /> },
+        { id: 'vault', label: 'Vault', icon: <HardDrive className="w-[18px] h-[18px] shrink-0" /> },
+      ];
+
+  const primaryActionLabel = role === 'host' ? 'Invite Peers' : 'Join Room';
+
+  return (
+    <>
+      {/* Desktop Collapsible Left Sidebar */}
+      <aside
+        aria-label="Primary sidebar navigation"
+        className={`hidden md:flex flex-col h-screen sticky top-0 border-r border-slate-200 dark:border-[#262B34] bg-white dark:bg-[#12151A] transition-[width] duration-150 shrink-0 z-30 ${
+          collapsed ? 'w-[64px]' : 'w-[220px]'
+        }`}
+      >
+        {/* Brand & Collapse Toggle */}
+        <div
+          className={`h-[56px] border-b border-slate-200 dark:border-[#262B34] flex items-center shrink-0 ${
+            collapsed ? 'justify-center px-2' : 'justify-between px-4'
+          }`}
+        >
+          {!collapsed && (
+            <button
+              type="button"
+              onClick={() => onNavigate('home')}
+              className="font-display text-base font-bold tracking-tight text-slate-900 dark:text-[#F2F4F8] whitespace-nowrap truncate cursor-pointer"
+            >
+              Fieldcast
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onToggleCollapse}
+            title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            className="w-9 h-9 rounded-md flex items-center justify-center text-slate-500 dark:text-[#8B95A5] hover:text-slate-900 dark:hover:text-[#F2F4F8] hover:bg-slate-100 dark:hover:bg-[#1A1F27] transition-colors cursor-pointer shrink-0"
+          >
+            {collapsed ? (
+              <PanelLeftOpen className="w-4 h-4" />
+            ) : (
+              <PanelLeftClose className="w-4 h-4" />
+            )}
+          </button>
+        </div>
+
+        {/* Navigation Links */}
+        <nav className="flex-1 py-3 px-2 space-y-1 overflow-y-auto" aria-label="Workspace navigation">
+          {navItems.map((item) => {
+            const active = activeView === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => onNavigate(item.id)}
+                title={collapsed ? item.label : undefined}
+                aria-label={item.label}
+                aria-current={active ? 'page' : undefined}
+                className={`relative w-full h-10 rounded-md flex items-center transition-colors cursor-pointer whitespace-nowrap ${
+                  collapsed ? 'justify-center px-0' : 'justify-between px-3 gap-2.5'
+                } ${
+                  active
+                    ? 'bg-slate-100 dark:bg-[#1C212A] text-slate-900 dark:text-[#F2F4F8] font-semibold'
+                    : 'text-slate-600 dark:text-[#8B95A5] hover:bg-slate-50 dark:hover:bg-[#171B22] hover:text-slate-900 dark:hover:text-[#F2F4F8]'
+                }`}
+              >
+                <span className={`flex items-center gap-2.5 min-w-0 ${active ? 'text-[#E11D48]' : ''}`}>
+                  {item.icon}
+                  {!collapsed && (
+                    <span className="text-sm text-slate-900 dark:text-[#F2F4F8] truncate">
+                      {item.label}
+                    </span>
+                  )}
+                </span>
+
+                {!collapsed && item.meta && (
+                  <span
+                    className={`font-mono text-[11px] tabular-nums shrink-0 ${
+                      item.alert
+                        ? 'text-[#E11D48] font-semibold'
+                        : 'text-slate-400 dark:text-[#6E7787]'
+                    }`}
+                  >
+                    {item.meta}
+                  </span>
+                )}
+
+                {collapsed && item.alert && (
+                  <span
+                    className="absolute top-2 right-2 w-1.5 h-1.5 rounded-full bg-[#E11D48]"
+                    aria-hidden="true"
+                  />
+                )}
+              </button>
+            );
+          })}
+        </nav>
+
+        {/* Bottom Utility Stack: Invite Peers / Join Room + Light/Dark */}
+        <div className="p-2 border-t border-slate-200 dark:border-[#262B34] space-y-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={onOpenConnectModal}
+            title={collapsed ? primaryActionLabel : undefined}
+            aria-label={primaryActionLabel}
+            className={`w-full h-10 rounded-md flex items-center justify-center gap-2 text-xs font-semibold bg-slate-900 dark:bg-[#F2F4F8] text-white dark:text-[#0E1013] hover:opacity-90 transition-opacity whitespace-nowrap cursor-pointer ${
+              collapsed ? 'px-0' : 'px-3'
+            }`}
+          >
+            <UserPlus className="w-4 h-4 shrink-0" />
+            {!collapsed && <span>{primaryActionLabel}</span>}
+          </button>
+
+          <button
+            type="button"
+            onClick={onToggleTheme}
+            title={darkMode ? 'Switch to light mode' : 'Switch to dark mode'}
+            aria-label={darkMode ? 'Switch to light mode' : 'Switch to dark mode'}
+            className={`w-full h-9 rounded-md flex items-center text-xs font-medium text-slate-600 dark:text-[#8B95A5] hover:bg-slate-50 dark:hover:bg-[#171B22] hover:text-slate-900 dark:hover:text-[#F2F4F8] transition-colors whitespace-nowrap cursor-pointer ${
+              collapsed ? 'justify-center px-0' : 'px-3 gap-2.5'
+            }`}
+          >
+            {darkMode ? (
+              <Sun className="w-4 h-4 shrink-0" />
+            ) : (
+              <Moon className="w-4 h-4 shrink-0" />
+            )}
+            {!collapsed && <span>{darkMode ? 'Light Mode' : 'Dark Mode'}</span>}
+          </button>
+        </div>
+      </aside>
+
+      {/* Mobile Compact Navigation Bar */}
+      <header className="md:hidden h-[52px] border-b border-slate-200 dark:border-[#262B34] bg-white dark:bg-[#12151A] px-3 flex items-center justify-between gap-2 sticky top-0 z-30 shrink-0">
+        <button
+          type="button"
+          onClick={() => onNavigate('home')}
+          className="font-display text-sm font-bold tracking-tight text-slate-900 dark:text-[#F2F4F8] whitespace-nowrap shrink-0 cursor-pointer"
+        >
+          Fieldcast
+        </button>
+
+        <nav className="flex items-center gap-1 overflow-x-auto" aria-label="Mobile navigation">
+          {navItems.map((item) => {
+            const active = activeView === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => onNavigate(item.id)}
+                title={item.label}
+                aria-label={item.label}
+                className={`w-10 h-10 rounded-md flex items-center justify-center shrink-0 cursor-pointer ${
+                  active
+                    ? 'bg-slate-100 dark:bg-[#1C212A] text-[#E11D48]'
+                    : 'text-slate-500 dark:text-[#8B95A5]'
+                }`}
+              >
+                {item.icon}
+              </button>
+            );
+          })}
+        </nav>
+
+        <button
+          type="button"
+          onClick={onOpenConnectModal}
+          aria-label={primaryActionLabel}
+          className="w-9 h-9 rounded-md flex items-center justify-center bg-slate-900 dark:bg-[#F2F4F8] text-white dark:text-[#0E1013] shrink-0 cursor-pointer"
+        >
+          <UserPlus className="w-4 h-4" />
+        </button>
+      </header>
+    </>
+  );
+};

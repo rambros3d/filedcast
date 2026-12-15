@@ -121,7 +121,7 @@ export const GuestCallView: React.FC<GuestCallViewProps> = ({
   const isCountdown = recordingState === 'countdown';
 
   return (
-    <div className="flex flex-col h-[calc(100vh-57px)] overflow-hidden">
+    <div className="flex flex-col h-[calc(100vh-52px)] md:h-screen overflow-hidden">
       {/* Compact Guest Call Sub-Header */}
       <div className="px-5 py-2.5 border-b border-slate-200 dark:border-[#262B34] bg-white dark:bg-[#12151A] flex flex-wrap items-center justify-between gap-3 shrink-0">
         <div className="flex items-center gap-2.5 text-xs min-w-0">

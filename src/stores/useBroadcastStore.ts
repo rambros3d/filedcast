@@ -31,8 +31,19 @@ interface BroadcastState {
   toggleAutoLayout: (sceneId: string, allSources: MediaSourceItem[]) => void;
   updateSlateConfig: (
     sceneId: string,
-    patch: Partial<Pick<BroadcastScene, 'slateTitle' | 'slateSubtitle' | 'countdownSec'>>
+    patch: Partial<
+      Pick<
+        BroadcastScene,
+        | 'slateTitle'
+        | 'slateSubtitle'
+        | 'countdownSec'
+        | 'slateBackgroundColor'
+        | 'slateBackgroundImageUrl'
+        | 'slateBackgroundImageName'
+      >
+    >
   ) => void;
+  disposeAllSlateUrls: () => void;
   reconcileSceneSources: (allSources: MediaSourceItem[]) => void;
 
   setTransitionMode: (mode: TransitionMode) => void;
@@ -182,6 +193,14 @@ export const useBroadcastStore = create<BroadcastState>((set) => ({
   deleteScene: (id) =>
     set((state) => {
       if (state.scenes.length <= 1) return state;
+      const target = state.scenes.find((s) => s.id === id);
+      if (target?.slateBackgroundImageUrl?.startsWith('blob:')) {
+        try {
+          URL.revokeObjectURL(target.slateBackgroundImageUrl);
+        } catch {
+          // ignore
+        }
+      }
       const filtered = state.scenes.filter((s) => s.id !== id);
       const nextActive =
         state.activeSceneId === id ? filtered[0].id : state.activeSceneId;
@@ -248,8 +267,36 @@ export const useBroadcastStore = create<BroadcastState>((set) => ({
 
   updateSlateConfig: (sceneId, patch) =>
     set((state) => ({
-      scenes: state.scenes.map((s) => (s.id === sceneId ? { ...s, ...patch } : s)),
+      scenes: state.scenes.map((s) => {
+        if (s.id !== sceneId) return s;
+        if (
+          'slateBackgroundImageUrl' in patch &&
+          s.slateBackgroundImageUrl &&
+          s.slateBackgroundImageUrl !== patch.slateBackgroundImageUrl &&
+          s.slateBackgroundImageUrl.startsWith('blob:')
+        ) {
+          try {
+            URL.revokeObjectURL(s.slateBackgroundImageUrl);
+          } catch {
+            // ignore
+          }
+        }
+        return { ...s, ...patch };
+      }),
     })),
+
+  disposeAllSlateUrls: () => {
+    const scenes = useBroadcastStore.getState().scenes;
+    for (const s of scenes) {
+      if (s.slateBackgroundImageUrl?.startsWith('blob:')) {
+        try {
+          URL.revokeObjectURL(s.slateBackgroundImageUrl);
+        } catch {
+          // ignore
+        }
+      }
+    }
+  },
 
   reconcileSceneSources: (allSources) =>
     set((state) => {

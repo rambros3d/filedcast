@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { UserPlus } from 'lucide-react';
 import {
   CUSTOM_SOURCE_IDS,
   QUALITY_PRESETS,
@@ -60,6 +59,10 @@ import {
 } from './engine/studioControlBus';
 import { VideoEffectPipeline } from './engine/videoEffects';
 import { useBroadcastStore } from './stores/useBroadcastStore';
+import {
+  useConnectionHistoryStore,
+  type ConnectionHistoryEntry,
+} from './stores/useConnectionHistoryStore';
 import { useCustomSourcesStore } from './stores/useCustomSourcesStore';
 import { useDirectorStore } from './stores/useDirectorStore';
 import { createDefaultVideoSettings, isVideoEffectActive, useEffectsStore } from './stores/useEffectsStore';
@@ -67,15 +70,26 @@ import { useGovernanceStore } from './stores/useGovernanceStore';
 import { useNetworkStore } from './stores/useNetworkStore';
 import { useRtmpStore } from './stores/useRtmpStore';
 import { useStreamChatStore } from './stores/useStreamChatStore';
+import { AppSidebar, type SidebarViewId } from './components/AppSidebar';
 import { ConnectPeerModal } from './components/ConnectPeerModal';
 import { GreenRoomView } from './components/GreenRoomView';
 import { GuestCallView } from './components/GuestCallView';
 import { GuestKnockScreen, type GuestKnockStatus } from './components/GuestKnockScreen';
 import { PeopleDirectorView } from './components/PeopleDirectorView';
+import { SourcesWorkspaceView, type SourcesCategory } from './components/SourcesWorkspaceView';
+import { StartupHomeView } from './components/StartupHomeView';
 import { StudioStageView } from './components/StudioStageView';
 import { VaultView } from './components/VaultView';
 
-type AppView = 'greenroom' | 'studio' | 'people' | 'call' | 'vault' | 'guest-knock';
+type AppView =
+  | 'home'
+  | 'greenroom'
+  | 'studio'
+  | 'sources'
+  | 'people'
+  | 'call'
+  | 'vault'
+  | 'guest-knock';
 
 const ROLE_PREF_STORAGE_KEY = 'fc_default_role_pref';
 
@@ -153,12 +167,24 @@ export default function App() {
   const hasInviteUrl = Boolean(initialInvite.roomCode || initialInvite.irohTicket);
   const initialRole: PeerRole = hasInviteUrl ? 'guest' : savedRolePref || 'guest';
 
-  // Navigation & Theme
-  const [view, setView] = useState<AppView>(hasInviteUrl ? 'guest-knock' : 'greenroom');
+  // Navigation, Sidebar & Theme
+  const [view, setView] = useState<AppView>(hasInviteUrl ? 'guest-knock' : 'home');
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [sourcesCategory, setSourcesCategory] = useState<SourcesCategory>('videos');
+  const [greenRoomGuestTarget, setGreenRoomGuestTarget] = useState('');
   const [darkMode, setDarkMode] = useState(true);
   const [connectOpen, setConnectOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [vaultRefreshToken, setVaultRefreshToken] = useState(0);
+
+  // Auto-collapse left sidebar to icon rail in Studio; auto-expand elsewhere
+  useEffect(() => {
+    if (view === 'studio') {
+      setSidebarCollapsed(true);
+    } else if (view !== 'guest-knock') {
+      setSidebarCollapsed(false);
+    }
+  }, [view]);
 
   // Studio Identity & Role Preferences (defaults to Guest unless Host was saved)
   const [roomCode, setRoomCode] = useState(() => initialInvite.roomCode || makeRoomCode());
@@ -384,13 +410,80 @@ export default function App() {
         }
       }
       setView((curView) => {
-        if (next === 'guest' && (curView === 'studio' || curView === 'people')) return 'call';
+        if (next === 'guest' && (curView === 'studio' || curView === 'sources' || curView === 'people')) {
+          return 'call';
+        }
         if (next === 'host' && curView === 'call') return 'studio';
         return curView;
       });
     },
     [rememberRoleChoice]
   );
+
+  // Startup Launcher callbacks — always route through Green Room for camera & mic check
+  const handleStartAsHostFromHome = useCallback(
+    (nextTitle: string, nextCode: string) => {
+      const cleanTitle = nextTitle.trim() || 'Live Studio';
+      const cleanCode = nextCode.trim().toUpperCase() || roomCode;
+      setRole('host');
+      useGovernanceStore.getState().resetRemoteManagerSession();
+      setDisplayName((cur) => (cur === 'Studio Guest' ? 'Studio Host' : cur));
+      setRoomTitle(cleanTitle);
+      setRoomCode(cleanCode);
+      try {
+        sessionStorage.setItem('fieldcast_room_code', cleanCode);
+      } catch {
+        // ignore storage restrictions
+      }
+      useConnectionHistoryStore.getState().recordConnection({
+        role: 'host',
+        roomTitle: cleanTitle,
+        roomCode: cleanCode,
+      });
+      setView('greenroom');
+    },
+    [roomCode]
+  );
+
+  const handleStartAsGuestFromHome = useCallback((joinInput: string) => {
+    setRole('guest');
+    useGovernanceStore.getState().resetRemoteManagerSession();
+    setDisplayName((cur) => (cur === 'Studio Host' ? 'Studio Guest' : cur));
+    setGreenRoomGuestTarget(joinInput.trim());
+    setView('greenroom');
+  }, []);
+
+  const handleRejoinHistoryEntry = useCallback((entry: ConnectionHistoryEntry) => {
+    if (entry.role === 'host') {
+      setRole('host');
+      useGovernanceStore.getState().resetRemoteManagerSession();
+      setDisplayName((cur) => (cur === 'Studio Guest' ? 'Studio Host' : cur));
+      setRoomTitle(entry.roomTitle);
+      setRoomCode(entry.roomCode);
+      try {
+        sessionStorage.setItem('fieldcast_room_code', entry.roomCode);
+      } catch {
+        // ignore
+      }
+      setView('greenroom');
+    } else {
+      setRole('guest');
+      useGovernanceStore.getState().resetRemoteManagerSession();
+      setDisplayName((cur) => (cur === 'Studio Host' ? 'Studio Guest' : cur));
+      setPendingManagerToken(entry.managerToken || null);
+      pendingManagerTokenRef.current = entry.managerToken || null;
+      setGreenRoomGuestTarget(entry.irohTicket || entry.roomCode);
+      setView('greenroom');
+    }
+  }, []);
+
+  const handleSelectLanPeerFromHome = useCallback((peer: LanAnnouncement) => {
+    setRole('guest');
+    useGovernanceStore.getState().resetRemoteManagerSession();
+    setDisplayName((cur) => (cur === 'Studio Host' ? 'Studio Guest' : cur));
+    setGreenRoomGuestTarget(peer.irohTicket || peer.roomCode);
+    setView('greenroom');
+  }, []);
 
   const handleToggleRememberRole = useCallback(
     (remember: boolean) => {
@@ -1510,6 +1603,14 @@ export default function App() {
           },
           info.roomCode
         );
+        useConnectionHistoryStore.getState().recordConnection({
+          role: 'guest',
+          roomTitle: info.roomTitle || `Room ${info.roomCode}`,
+          roomCode: info.roomCode,
+          hostName: info.hostName,
+          irohTicket: info.hostIrohTicket || pendingIrohHostTicketRef.current || undefined,
+          managerToken: pendingManagerTokenRef.current || undefined,
+        });
         setView('call');
         notify(`Connected to ${info.hostName}'s Studio.`);
       },
@@ -1587,6 +1688,7 @@ export default function App() {
         agendaBoardCanvasRef.current = null;
       }
       useCustomSourcesStore.getState().disposeAllMediaUrls();
+      useBroadcastStore.getState().disposeAllSlateUrls();
       rtmp.stop();
       void irohSignal.dispose();
       signaling.dispose();
@@ -1870,6 +1972,13 @@ export default function App() {
       meshRef.current.updateIdentity(displayNameRef.current || 'Guest', 'guest', roomTitle);
       await meshRef.current.connectIrohTicketDirect(ticket, 'Iroh Studio Host', 'host', roomCode);
       logCommand('out', 'iroh:dial 1-step EndpointTicket connected');
+      useConnectionHistoryStore.getState().recordConnection({
+        role: 'guest',
+        roomTitle: roomTitle || 'Direct Iroh Studio',
+        roomCode,
+        hostName: 'Iroh Studio Host',
+        irohTicket: ticket.trim(),
+      });
       setView('call');
       notify('Connected directly over encrypted Iroh QUIC.');
     },
@@ -2160,6 +2269,15 @@ export default function App() {
         peer.roomCode
       );
       logCommand('out', `lan:auto-admit peer=${peer.displayName} proto=${negotiated.protocol}`);
+      if (roleRef.current === 'guest') {
+        useConnectionHistoryStore.getState().recordConnection({
+          role: 'guest',
+          roomTitle: peer.roomTitle || `Room ${peer.roomCode}`,
+          roomCode: peer.roomCode,
+          hostName: peer.displayName,
+          irohTicket: peer.irohTicket,
+        });
+      }
       setView(roleRef.current === 'host' ? 'studio' : 'call');
     },
     [buildLocalSourceSummary, logCommand, runtime.mode, runtime.supportedProtocols]
@@ -2754,73 +2872,66 @@ export default function App() {
     ? remoteDirectorSnapshot?.knocks.length ?? 0
     : knocks.length;
 
-  const peopleLabel =
-    effectiveKnocksCount > 0
-      ? `People (${effectivePeopleCount} · ${effectiveKnocksCount} waiting)`
-      : `People (${effectivePeopleCount})`;
+  const activeSourcesCount = isCoDirector
+    ? Number(Boolean(remoteDirectorSnapshot?.customSources?.media.enabled)) +
+      Number(Boolean(remoteDirectorSnapshot?.customSources?.slides.enabled)) +
+      Number(Boolean(remoteDirectorSnapshot?.customSources?.agenda.enabled)) +
+      Number(Boolean(remoteDirectorSnapshot?.chatSceneSourceEnabled))
+    : Number(mediaEnabled) +
+      Number(slidesEnabled) +
+      Number(agendaEnabled) +
+      Number(chatSceneSourceEnabled);
 
-  const navItems: Array<{ id: Exclude<AppView, 'guest-knock'>; label: string }> = canAccessStudio
-    ? [
-        { id: 'greenroom', label: 'Green Room' },
-        { id: 'studio', label: 'Studio' },
-        { id: 'people', label: peopleLabel },
-        { id: 'vault', label: 'Vault' },
-      ]
-    : [
-        { id: 'greenroom', label: 'Green Room' },
-        { id: 'call', label: 'Call' },
-        { id: 'vault', label: 'Vault' },
-      ];
+  const hasConfiguredRtmpTargets = useMemo(
+    () =>
+      rtmpTargets.some((t) => t.enabled && t.rtmpUrl.trim().length > 0 && t.streamKey.trim().length > 0),
+    [rtmpTargets]
+  );
+
+  const handleSidebarNavigate = useCallback((nextView: SidebarViewId) => {
+    setView(nextView);
+  }, []);
+
+  const handleOpenSourcesCategory = useCallback((cat?: SourcesCategory) => {
+    if (cat) setSourcesCategory(cat);
+    setView('sources');
+  }, []);
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#F7F8FA] text-[#0F172A] dark:bg-[#0E1013] dark:text-[#F2F4F8]">
-      {/* Strict 3-Zone Top Bar Contract */}
-      <header className="h-[57px] border-b border-slate-200 dark:border-[#262B34] bg-white dark:bg-[#12151A] px-6 flex items-center justify-between gap-8 sticky top-0 z-30 shrink-0">
-        {/* Zone 1: Single-line Brand Wordmark */}
-        <button
-          type="button"
-          onClick={() => setView('greenroom')}
-          className="font-display text-lg font-bold tracking-tight text-slate-900 dark:text-[#F2F4F8] whitespace-nowrap shrink-0 cursor-pointer"
-        >
-          Fieldcast
-        </button>
-
-        {/* Zone 2: Role-Gated Clean Single-Line Nav Links */}
-        <nav className="flex items-center gap-6 overflow-x-auto" aria-label="Primary navigation">
-          {navItems.map((item) => {
-            const active = view === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setView(item.id)}
-                className={`text-sm font-medium transition-colors whitespace-nowrap shrink-0 py-1 border-b-2 cursor-pointer ${
-                  active
-                    ? 'border-[#E11D48] text-slate-900 dark:text-[#F2F4F8]'
-                    : 'border-transparent text-slate-500 dark:text-[#8B95A5] hover:text-slate-900 dark:hover:text-[#F2F4F8]'
-                }`}
-              >
-                {item.label}
-              </button>
-            );
-          })}
-        </nav>
-
-        {/* Zone 3: Single Primary Action */}
-        <div className="shrink-0">
-          <button
-            type="button"
-            onClick={() => setConnectOpen(true)}
-            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-md bg-slate-900 dark:bg-[#F2F4F8] text-white dark:text-[#0E1013] hover:opacity-90 transition-opacity whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <UserPlus className="w-3.5 h-3.5" />
-            <span>{role === 'host' ? 'Invite Peers' : 'Join Room'}</span>
-          </button>
-        </div>
-      </header>
+    <div className="min-h-screen flex flex-col md:flex-row bg-[#F7F8FA] text-[#0F172A] dark:bg-[#0E1013] dark:text-[#F2F4F8]">
+      {/* Collapsible Left Sidebar (Replaces Top Bar Completely; Auto-Collapses in Studio) */}
+      {view !== 'guest-knock' && (
+        <AppSidebar
+          activeView={view}
+          collapsed={sidebarCollapsed}
+          onToggleCollapse={() => setSidebarCollapsed((c) => !c)}
+          onNavigate={handleSidebarNavigate}
+          role={role}
+          canAccessStudio={canAccessStudio}
+          peopleCount={effectivePeopleCount}
+          knocksCount={effectiveKnocksCount}
+          activeSourcesCount={activeSourcesCount}
+          isLiveOrRecording={recordingState === 'recording' || isLiveRtmp}
+          darkMode={darkMode}
+          onToggleTheme={() => setDarkMode((d) => !d)}
+          onOpenConnectModal={() => setConnectOpen(true)}
+        />
+      )}
 
       {/* Main Active View */}
-      <main className="flex-1 min-h-0">
+      <main className="flex-1 min-w-0 min-h-0">
+        {view === 'home' && (
+          <StartupHomeView
+            defaultRoomTitle={roomTitle}
+            defaultRoomCode={roomCode}
+            lanPeers={lanPeers}
+            onStartAsHost={handleStartAsHostFromHome}
+            onStartAsGuest={handleStartAsGuestFromHome}
+            onRejoinHistoryEntry={handleRejoinHistoryEntry}
+            onSelectLanPeer={handleSelectLanPeerFromHome}
+          />
+        )}
+
         {view === 'guest-knock' && (
           <GuestKnockScreen
             roomCode={roomCode}
@@ -2848,7 +2959,7 @@ export default function App() {
               setKnockStatus('ready');
               setKnockMessage(null);
               setRoomCode(makeRoomCode());
-              setView('greenroom');
+              setView('home');
               if (
                 window.location.search.includes('join=') ||
                 window.location.search.includes('iroh=') ||
@@ -2912,8 +3023,18 @@ export default function App() {
             lanPeers={lanPeers}
             onJoinLanPeer={handleJoinLanPeer}
             onGuestQuickJoin={handleGuestQuickJoin}
+            initialGuestTarget={greenRoomGuestTarget}
             onOpenConnectModal={() => setConnectOpen(true)}
-            onEnterStudio={() => setView(canAccessStudio ? 'studio' : 'call')}
+            onEnterStudio={() => {
+              if (role === 'host') {
+                useConnectionHistoryStore.getState().recordConnection({
+                  role: 'host',
+                  roomTitle: roomTitle.trim() || 'Live Studio',
+                  roomCode,
+                });
+              }
+              setView(canAccessStudio ? 'studio' : 'call');
+            }}
           />
         )}
 
@@ -2962,6 +3083,7 @@ export default function App() {
             onStopRecording={handleStopRecording}
             onStartRtmp={handleStartRtmp}
             onStopRtmp={handleStopRtmp}
+            hasConfiguredRtmpTargets={hasConfiguredRtmpTargets}
             onDropMarker={handleDropMarker}
             onTriggerPad={handleTriggerPad}
             onUploadPadFile={(padId, file) => void handleUploadPadFile(padId, file)}
@@ -2971,11 +3093,40 @@ export default function App() {
             onDisconnectStreamChat={handleDisconnectStreamChat}
             onPinChatMessage={handlePinChatMessage}
             onToggleChatSceneSource={handleToggleChatSceneSource}
-            onToggleCustomSource={handleToggleCustomSource}
+            onOpenSources={handleOpenSourcesCategory}
             onNotify={notify}
             onOpenConnectModal={() => setConnectOpen(true)}
             onDisconnectPeer={handleDisconnectPeer}
             onOpenVault={() => setView('vault')}
+          />
+        )}
+
+        {view === 'sources' && canAccessStudio && (
+          <SourcesWorkspaceView
+            isManagerMode={isCoDirector}
+            canControlSources={
+              role === 'host' || (isCoDirector && Boolean(grantedManagerPermissions.production))
+            }
+            canManageStreamChat={
+              role === 'host' || (isCoDirector && Boolean(grantedManagerPermissions.interaction))
+            }
+            roomTitle={roomTitle}
+            initialCategory={sourcesCategory}
+            mediaSourceStream={mediaSourceStream}
+            slideDeckStream={slideDeckStream}
+            agendaBoardStream={agendaBoardStream}
+            chatSceneStream={chatSceneStream}
+            remoteDirectorSnapshot={remoteDirectorSnapshot}
+            chatMessages={chatMessages}
+            onSendStudioChat={handleSendChat}
+            onConnectStreamChat={handleConnectStreamChat}
+            onDisconnectStreamChat={handleDisconnectStreamChat}
+            onPinChatMessage={handlePinChatMessage}
+            onToggleChatSceneSource={handleToggleChatSceneSource}
+            onToggleCustomSource={handleToggleCustomSource}
+            onDispatchDirectorAction={handleDispatchDirectorAction}
+            onOpenStudio={() => setView('studio')}
+            onNotify={notify}
           />
         )}
 

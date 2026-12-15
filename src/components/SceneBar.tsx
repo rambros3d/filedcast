@@ -37,6 +37,7 @@ interface SceneBarProps {
   remoteTransitionMode?: TransitionMode;
   remoteSources?: DirectorSourceDescriptor[];
   onDispatchDirectorAction?: (action: DirectorActionPayload) => void;
+  onEditSlateInSources?: () => void;
 }
 
 const PIP_CORNERS: Array<{ id: PipCorner; label: string }> = [
@@ -100,6 +101,7 @@ export const SceneBar: React.FC<SceneBarProps> = ({
   remoteTransitionMode,
   remoteSources,
   onDispatchDirectorAction,
+  onEditSlateInSources,
 }) => {
   const localScenes = useBroadcastStore((s) => s.scenes);
   const localActiveSceneId = useBroadcastStore((s) => s.activeSceneId);
@@ -116,7 +118,7 @@ export const SceneBar: React.FC<SceneBarProps> = ({
   const updateSlateConfig = useBroadcastStore((s) => s.updateSlateConfig);
   const setTransitionMode = useBroadcastStore((s) => s.setTransitionMode);
 
-  const [deckOpen, setDeckOpen] = useState(true);
+  const [deckOpen, setDeckOpen] = useState(false);
 
   const scenes = isManagerMode ? (remoteScenes && remoteScenes.length > 0 ? remoteScenes : localScenes) : localScenes;
   const activeSceneId = isManagerMode ? (remoteActiveSceneId || scenes[0]?.id || '') : localActiveSceneId;
@@ -343,14 +345,14 @@ export const SceneBar: React.FC<SceneBarProps> = ({
           <button
             type="button"
             onClick={() => setDeckOpen((v) => !v)}
-            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md border text-xs font-medium cursor-pointer ${
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-xs font-medium whitespace-nowrap cursor-pointer ${
               deckOpen
                 ? 'border-slate-400 dark:border-[#3A4252] bg-slate-100 dark:bg-[#1C2027] text-slate-900 dark:text-[#F2F4F8]'
                 : 'border-slate-200 dark:border-[#262B34] text-slate-600 dark:text-[#8B95A5]'
             }`}
           >
             <SlidersHorizontal className="w-3.5 h-3.5" />
-            Layout Deck
+            <span>Customize Layout</span>
           </button>
         </div>
       </div>
@@ -359,55 +361,66 @@ export const SceneBar: React.FC<SceneBarProps> = ({
       {deckOpen && (
         <div className="px-4 py-3 border-t border-slate-200/80 dark:border-[#262B34] bg-slate-50/70 dark:bg-[#0F1217] space-y-3">
           {activeScene.isSlate ? (
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
-              <div>
-                <label className="block text-[11px] font-medium text-slate-500 dark:text-[#8B95A5] mb-1">
-                  Slate Headline
-                </label>
-                <input
-                  type="text"
-                  disabled={locked}
-                  value={activeScene.slateTitle || ''}
-                  onChange={(e) => handleUpdateSlate({ slateTitle: e.target.value })}
-                  className="w-full px-2.5 py-1.5 rounded-md border border-slate-300 dark:border-[#262B34] bg-white dark:bg-[#14171C] text-xs text-slate-900 dark:text-[#F2F4F8] disabled:opacity-50"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] font-medium text-slate-500 dark:text-[#8B95A5] mb-1">
-                  Subtitle Banner
-                </label>
-                <input
-                  type="text"
-                  disabled={locked}
-                  value={activeScene.slateSubtitle || ''}
-                  onChange={(e) => handleUpdateSlate({ slateSubtitle: e.target.value })}
-                  className="w-full px-2.5 py-1.5 rounded-md border border-slate-300 dark:border-[#262B34] bg-white dark:bg-[#14171C] text-xs text-slate-900 dark:text-[#F2F4F8] disabled:opacity-50"
-                />
-              </div>
-              {activeScene.slateKind === 'starting-soon' && (
+            <div className="flex flex-wrap items-end justify-between gap-3">
+              <div className="flex-1 grid grid-cols-1 md:grid-cols-3 gap-3 items-end min-w-[260px]">
                 <div>
-                  <label className="block text-[11px] font-medium text-slate-500 dark:text-[#8B95A5] mb-1 flex items-center gap-1">
-                    <Clock className="w-3 h-3" />
-                    Countdown Timer (Seconds)
+                  <label className="block text-[11px] font-medium text-slate-500 dark:text-[#8B95A5] mb-1">
+                    Screen Headline
                   </label>
-                  <div className="flex items-center gap-1.5">
-                    {[60, 180, 300, 600].map((sec) => (
-                      <button
-                        key={sec}
-                        type="button"
-                        disabled={locked}
-                        onClick={() => handleUpdateSlate({ countdownSec: sec })}
-                        className={`px-2 py-1.5 rounded border font-mono text-[11px] cursor-pointer disabled:opacity-40 ${
-                          activeScene.countdownSec === sec
-                            ? 'border-[#E11D48] bg-[#E11D48]/10 text-[#E11D48]'
-                            : 'border-slate-300 dark:border-[#262B34] bg-white dark:bg-[#14171C] text-slate-600 dark:text-[#8B95A5]'
-                        }`}
-                      >
-                        {sec / 60}m
-                      </button>
-                    ))}
-                  </div>
+                  <input
+                    type="text"
+                    disabled={locked}
+                    value={activeScene.slateTitle || ''}
+                    onChange={(e) => handleUpdateSlate({ slateTitle: e.target.value })}
+                    className="w-full px-2.5 py-1.5 rounded-md border border-slate-300 dark:border-[#262B34] bg-white dark:bg-[#14171C] text-xs text-slate-900 dark:text-[#F2F4F8] disabled:opacity-50"
+                  />
                 </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-500 dark:text-[#8B95A5] mb-1">
+                    Subtitle
+                  </label>
+                  <input
+                    type="text"
+                    disabled={locked}
+                    value={activeScene.slateSubtitle || ''}
+                    onChange={(e) => handleUpdateSlate({ slateSubtitle: e.target.value })}
+                    className="w-full px-2.5 py-1.5 rounded-md border border-slate-300 dark:border-[#262B34] bg-white dark:bg-[#14171C] text-xs text-slate-900 dark:text-[#F2F4F8] disabled:opacity-50"
+                  />
+                </div>
+                {activeScene.slateKind === 'starting-soon' && (
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-500 dark:text-[#8B95A5] mb-1 flex items-center gap-1">
+                      <Clock className="w-3 h-3" />
+                      Countdown
+                    </label>
+                    <div className="flex items-center gap-1.5">
+                      {[60, 180, 300, 600].map((sec) => (
+                        <button
+                          key={sec}
+                          type="button"
+                          disabled={locked}
+                          onClick={() => handleUpdateSlate({ countdownSec: sec })}
+                          className={`px-2 py-1.5 rounded border font-mono text-[11px] cursor-pointer disabled:opacity-40 ${
+                            activeScene.countdownSec === sec
+                              ? 'border-[#E11D48] bg-[#E11D48]/10 text-[#E11D48]'
+                              : 'border-slate-300 dark:border-[#262B34] bg-white dark:bg-[#14171C] text-slate-600 dark:text-[#8B95A5]'
+                          }`}
+                        >
+                          {sec / 60}m
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+              {onEditSlateInSources && (
+                <button
+                  type="button"
+                  onClick={onEditSlateInSources}
+                  className="px-3 py-1.5 rounded-md border border-slate-300 dark:border-[#2C3340] bg-white dark:bg-[#16191E] text-xs font-semibold text-slate-800 dark:text-[#F2F4F8] hover:border-[#E11D48] whitespace-nowrap cursor-pointer"
+                >
+                  Edit Screen in Sources
+                </button>
               )}
             </div>
           ) : (
@@ -415,8 +428,8 @@ export const SceneBar: React.FC<SceneBarProps> = ({
               {/* Source Pinning Bar */}
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-[11px] font-mono uppercase text-slate-500 dark:text-[#8B95A5] mr-1">
-                    Pinned ({pinnedSources.length}/8 · {camCount} CAM, {scrCount} SCR/CHAT):
+                  <span className="text-[11px] font-medium text-slate-500 dark:text-[#8B95A5] mr-1">
+                    On Stage ({pinnedSources.length}):
                   </span>
                   {effectiveSources.length === 0 ? (
                     <span className="text-xs text-slate-500 dark:text-[#8B95A5]">
@@ -487,7 +500,7 @@ export const SceneBar: React.FC<SceneBarProps> = ({
                               type="button"
                               disabled={locked}
                               onClick={() => handlePromoteHero(src.sourceId)}
-                              title="Promote to Hero slot"
+                              title="Make Main"
                               className="px-1.5 py-1 border-l border-slate-200/70 dark:border-[#262B34] text-slate-400 hover:text-amber-500 cursor-pointer disabled:opacity-40"
                             >
                               <Star className="w-3 h-3" />
@@ -499,7 +512,7 @@ export const SceneBar: React.FC<SceneBarProps> = ({
                   )}
                 </div>
 
-                {/* Right Scene Settings: Auto-Layout + PiP Corner + Delete */}
+                {/* Right Scene Settings: Smart Layout + Corner + Delete */}
                 <div className="flex items-center gap-2 shrink-0">
                   <button
                     type="button"
@@ -512,14 +525,14 @@ export const SceneBar: React.FC<SceneBarProps> = ({
                     }`}
                   >
                     <Sparkles className="w-3 h-3" />
-                    Auto-Layout {activeScene.autoLayout ? 'ON' : 'OFF'}
+                    Smart Layout: {activeScene.autoLayout ? 'On' : 'Off'}
                   </button>
 
                   {showPipControls && (
                     <div className="flex items-center gap-1">
                       <span className="text-[11px] text-slate-500 dark:text-[#8B95A5] flex items-center gap-0.5">
                         <CornerDownRight className="w-3 h-3" />
-                        PiP:
+                        Corner:
                       </span>
                       <div className="flex items-center rounded border border-slate-300 dark:border-[#262B34] bg-white dark:bg-[#14171C] p-0.5">
                         {PIP_CORNERS.map((c) => (

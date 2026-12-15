@@ -40,6 +40,7 @@ export class ProgramCompositor {
   private prevSnapshot: HTMLCanvasElement;
   private prevCtx: CanvasRenderingContext2D;
   private videoEls = new Map<string, HTMLVideoElement>();
+  private slateImageCache = new Map<string, HTMLImageElement>();
   private outputStream: MediaStream | null = null;
   private state: ProgramCompositorState | null = null;
   private lastSceneId: string | null = null;
@@ -335,26 +336,58 @@ export class ProgramCompositor {
     }
   }
 
+  private getCachedSlateImage(url: string): HTMLImageElement | null {
+    const existing = this.slateImageCache.get(url);
+    if (existing) {
+      return existing.complete && existing.naturalWidth > 0 ? existing : null;
+    }
+    const img = new Image();
+    img.src = url;
+    this.slateImageCache.set(url, img);
+    return null;
+  }
+
   private drawSlate(
     ctx: CanvasRenderingContext2D,
     W: number,
     H: number,
     st: ProgramCompositorState
   ): void {
-    // Subtle studio grid backdrop
-    ctx.strokeStyle = 'rgba(255,255,255,0.035)';
-    ctx.lineWidth = 1;
-    for (let x = 0; x < W; x += 64) {
-      ctx.beginPath();
-      ctx.moveTo(x, 0);
-      ctx.lineTo(x, H);
-      ctx.stroke();
-    }
-    for (let y = 0; y < H; y += 64) {
-      ctx.beginPath();
-      ctx.moveTo(0, y);
-      ctx.lineTo(W, y);
-      ctx.stroke();
+    ctx.fillStyle = st.scene.slateBackgroundColor || '#0F131A';
+    ctx.fillRect(0, 0, W, H);
+
+    const bgUrl = st.scene.slateBackgroundImageUrl;
+    const bgImg = bgUrl ? this.getCachedSlateImage(bgUrl) : null;
+    if (bgImg) {
+      const iw = bgImg.naturalWidth;
+      const ih = bgImg.naturalHeight;
+      const scale = Math.max(W / iw, H / ih);
+      const dw = iw * scale;
+      const dh = ih * scale;
+      ctx.drawImage(bgImg, (W - dw) / 2, (H - dh) / 2, dw, dh);
+
+      const scrim = ctx.createLinearGradient(0, 0, W, H);
+      scrim.addColorStop(0, 'rgba(0, 0, 0, 0.78)');
+      scrim.addColorStop(0.5, 'rgba(0, 0, 0, 0.5)');
+      scrim.addColorStop(1, 'rgba(0, 0, 0, 0.75)');
+      ctx.fillStyle = scrim;
+      ctx.fillRect(0, 0, W, H);
+    } else {
+      // Subtle studio grid backdrop on solid matte color slates
+      ctx.strokeStyle = 'rgba(255,255,255,0.035)';
+      ctx.lineWidth = 1;
+      for (let x = 0; x < W; x += 64) {
+        ctx.beginPath();
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x, H);
+        ctx.stroke();
+      }
+      for (let y = 0; y < H; y += 64) {
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        ctx.lineTo(W, y);
+        ctx.stroke();
+      }
     }
 
     const accent =
@@ -367,23 +400,23 @@ export class ProgramCompositor {
     ctx.fillStyle = accent;
     ctx.fillRect(W * 0.08, H * 0.34, 48, 4);
 
-    ctx.fillStyle = '#8B95A5';
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.72)';
     ctx.font = '500 18px "JetBrains Mono", monospace';
     ctx.fillText(st.roomTitle.toUpperCase(), W * 0.08, H * 0.31);
 
-    ctx.fillStyle = '#F2F4F8';
+    ctx.fillStyle = '#FFFFFF';
     ctx.font = '700 62px "Plus Jakarta Sans", sans-serif';
-    ctx.fillText(st.scene.slateTitle || st.scene.name, W * 0.08, H * 0.46);
+    ctx.fillText(st.scene.slateTitle || st.scene.name, W * 0.08, H * 0.46, W * 0.84);
 
-    ctx.fillStyle = '#9CA3AF';
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.82)';
     ctx.font = '400 24px "Public Sans", sans-serif';
-    ctx.fillText(st.scene.slateSubtitle || '', W * 0.08, H * 0.54);
+    ctx.fillText(st.scene.slateSubtitle || '', W * 0.08, H * 0.54, W * 0.84);
 
     if (st.scene.slateKind === 'starting-soon') {
       const rem = Math.max(0, Math.floor(st.slateCountdownRemainingSec));
       const mm = String(Math.floor(rem / 60)).padStart(2, '0');
       const ss = String(rem % 60).padStart(2, '0');
-      ctx.fillStyle = '#F2F4F8';
+      ctx.fillStyle = '#FFFFFF';
       ctx.font = '600 72px "JetBrains Mono", monospace';
       ctx.fillText(`${mm}:${ss}`, W * 0.08, H * 0.72);
     }
@@ -538,6 +571,7 @@ export class ProgramCompositor {
 
   public dispose(): void {
     this.setActive(false);
+    this.slateImageCache.clear();
     this.outputStream?.getTracks().forEach((t) => t.stop());
     this.outputStream = null;
   }
