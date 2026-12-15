@@ -1,6 +1,5 @@
 import React from 'react';
 import {
-  HardDrive,
   Home,
   Layers,
   Moon,
@@ -8,6 +7,7 @@ import {
   PanelLeftOpen,
   PhoneCall,
   Radio,
+  Settings,
   SlidersHorizontal,
   Sun,
   UserPlus,
@@ -15,13 +15,21 @@ import {
 } from 'lucide-react';
 import type { PeerRole } from '../core/types';
 
-export type SidebarViewId = 'home' | 'greenroom' | 'studio' | 'sources' | 'people' | 'call' | 'vault';
+export type SidebarViewId =
+  | 'home'
+  | 'greenroom'
+  | 'studio'
+  | 'sources'
+  | 'people'
+  | 'call'
+  | 'settings';
 
 interface AppSidebarProps {
   activeView: SidebarViewId;
   collapsed: boolean;
   onToggleCollapse: () => void;
   onNavigate: (view: SidebarViewId) => void;
+  meetingName: string;
   role: PeerRole;
   canAccessStudio: boolean;
   peopleCount: number;
@@ -46,6 +54,7 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
   collapsed,
   onToggleCollapse,
   onNavigate,
+  meetingName,
   role,
   canAccessStudio,
   peopleCount,
@@ -56,14 +65,17 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
   onToggleTheme,
   onOpenConnectModal,
 }) => {
-  const navItems: NavItemConfig[] = canAccessStudio
+  const topItems: NavItemConfig[] = [
+    { id: 'home', label: 'Home', icon: <Home className="w-[18px] h-[18px] shrink-0" /> },
+    {
+      id: 'greenroom',
+      label: 'Green Room',
+      icon: <SlidersHorizontal className="w-[18px] h-[18px] shrink-0" />,
+    },
+  ];
+
+  const meetingItems: NavItemConfig[] = canAccessStudio
     ? [
-        { id: 'home', label: 'Home', icon: <Home className="w-[18px] h-[18px] shrink-0" /> },
-        {
-          id: 'greenroom',
-          label: 'Green Room',
-          icon: <SlidersHorizontal className="w-[18px] h-[18px] shrink-0" />,
-        },
         {
           id: 'studio',
           label: 'Studio',
@@ -80,24 +92,76 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
         {
           id: 'people',
           label: 'People',
-          meta: knocksCount > 0 ? `${knocksCount} waiting` : peopleCount > 0 ? String(peopleCount) : undefined,
+          meta:
+            knocksCount > 0
+              ? `${knocksCount} waiting`
+              : peopleCount > 0
+                ? String(peopleCount)
+                : undefined,
           alert: knocksCount > 0,
           icon: <Users className="w-[18px] h-[18px] shrink-0" />,
         },
-        { id: 'vault', label: 'Vault', icon: <HardDrive className="w-[18px] h-[18px] shrink-0" /> },
       ]
-    : [
-        { id: 'home', label: 'Home', icon: <Home className="w-[18px] h-[18px] shrink-0" /> },
-        {
-          id: 'greenroom',
-          label: 'Green Room',
-          icon: <SlidersHorizontal className="w-[18px] h-[18px] shrink-0" />,
-        },
-        { id: 'call', label: 'Call', icon: <PhoneCall className="w-[18px] h-[18px] shrink-0" /> },
-        { id: 'vault', label: 'Vault', icon: <HardDrive className="w-[18px] h-[18px] shrink-0" /> },
-      ];
+    : [{ id: 'call', label: 'Call', icon: <PhoneCall className="w-[18px] h-[18px] shrink-0" /> }];
 
+  const systemItems: NavItemConfig[] = [
+    {
+      id: 'settings',
+      label: 'Settings',
+      icon: <Settings className="w-[18px] h-[18px] shrink-0" />,
+    },
+  ];
+
+  const allNavItems: NavItemConfig[] = [...topItems, ...meetingItems, ...systemItems];
+  const resolvedMeetingHeading = meetingName.trim() || 'Current Meeting';
   const primaryActionLabel = role === 'host' ? 'Invite Peers' : 'Join Room';
+
+  const renderDesktopItem = (item: NavItemConfig) => {
+    const active = activeView === item.id;
+    return (
+      <button
+        key={item.id}
+        type="button"
+        onClick={() => onNavigate(item.id)}
+        title={collapsed ? item.label : undefined}
+        aria-label={item.label}
+        aria-current={active ? 'page' : undefined}
+        className={`relative w-full h-10 rounded-md flex items-center transition-colors cursor-pointer whitespace-nowrap ${
+          collapsed ? 'justify-center px-0' : 'justify-between px-3 gap-2.5'
+        } ${
+          active
+            ? 'bg-slate-100 dark:bg-[#1C212A] text-slate-900 dark:text-[#F2F4F8] font-semibold'
+            : 'text-slate-600 dark:text-[#8B95A5] hover:bg-slate-50 dark:hover:bg-[#171B22] hover:text-slate-900 dark:hover:text-[#F2F4F8]'
+        }`}
+      >
+        <span className={`flex items-center gap-2.5 min-w-0 ${active ? 'text-[#E11D48]' : ''}`}>
+          {item.icon}
+          {!collapsed && (
+            <span className="text-sm text-slate-900 dark:text-[#F2F4F8] truncate">
+              {item.label}
+            </span>
+          )}
+        </span>
+
+        {!collapsed && item.meta && (
+          <span
+            className={`font-mono text-[11px] tabular-nums shrink-0 ${
+              item.alert ? 'text-[#E11D48] font-semibold' : 'text-slate-400 dark:text-[#6E7787]'
+            }`}
+          >
+            {item.meta}
+          </span>
+        )}
+
+        {collapsed && item.alert && (
+          <span
+            className="absolute top-2 right-2 w-1.5 h-1.5 rounded-full bg-[#E11D48]"
+            aria-hidden="true"
+          />
+        )}
+      </button>
+    );
+  };
 
   return (
     <>
@@ -138,56 +202,36 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
           </button>
         </div>
 
-        {/* Navigation Links */}
-        <nav className="flex-1 py-3 px-2 space-y-1 overflow-y-auto" aria-label="Workspace navigation">
-          {navItems.map((item) => {
-            const active = activeView === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => onNavigate(item.id)}
-                title={collapsed ? item.label : undefined}
-                aria-label={item.label}
-                aria-current={active ? 'page' : undefined}
-                className={`relative w-full h-10 rounded-md flex items-center transition-colors cursor-pointer whitespace-nowrap ${
-                  collapsed ? 'justify-center px-0' : 'justify-between px-3 gap-2.5'
-                } ${
-                  active
-                    ? 'bg-slate-100 dark:bg-[#1C212A] text-slate-900 dark:text-[#F2F4F8] font-semibold'
-                    : 'text-slate-600 dark:text-[#8B95A5] hover:bg-slate-50 dark:hover:bg-[#171B22] hover:text-slate-900 dark:hover:text-[#F2F4F8]'
-                }`}
+        {/* Grouped Navigation Links */}
+        <nav className="flex-1 py-3 px-2 overflow-y-auto" aria-label="Workspace navigation">
+          {/* Group 1: App Workspace (Home + Green Room) */}
+          <div className="space-y-1">{topItems.map(renderDesktopItem)}</div>
+
+          {/* Group 2: Active Meeting Section (Headed by Meeting Name) */}
+          <div
+            className={
+              collapsed
+                ? 'mt-2.5 pt-2.5 border-t border-slate-200 dark:border-[#262B34] space-y-1'
+                : 'mt-4 pt-3 border-t border-slate-100 dark:border-[#222730] space-y-1'
+            }
+            role="group"
+            aria-label={resolvedMeetingHeading}
+          >
+            {!collapsed && (
+              <p
+                title={resolvedMeetingHeading}
+                className="px-3 pb-1 text-[11px] font-semibold tracking-wide text-slate-400 dark:text-[#6E7787] truncate"
               >
-                <span className={`flex items-center gap-2.5 min-w-0 ${active ? 'text-[#E11D48]' : ''}`}>
-                  {item.icon}
-                  {!collapsed && (
-                    <span className="text-sm text-slate-900 dark:text-[#F2F4F8] truncate">
-                      {item.label}
-                    </span>
-                  )}
-                </span>
+                {resolvedMeetingHeading}
+              </p>
+            )}
+            {meetingItems.map(renderDesktopItem)}
+          </div>
 
-                {!collapsed && item.meta && (
-                  <span
-                    className={`font-mono text-[11px] tabular-nums shrink-0 ${
-                      item.alert
-                        ? 'text-[#E11D48] font-semibold'
-                        : 'text-slate-400 dark:text-[#6E7787]'
-                    }`}
-                  >
-                    {item.meta}
-                  </span>
-                )}
-
-                {collapsed && item.alert && (
-                  <span
-                    className="absolute top-2 right-2 w-1.5 h-1.5 rounded-full bg-[#E11D48]"
-                    aria-hidden="true"
-                  />
-                )}
-              </button>
-            );
-          })}
+          {/* Group 3: System (Settings) */}
+          <div className="mt-3 pt-3 border-t border-slate-200 dark:border-[#262B34] space-y-1">
+            {systemItems.map(renderDesktopItem)}
+          </div>
         </nav>
 
         {/* Bottom Utility Stack: Invite Peers / Join Room + Light/Dark */}
@@ -235,7 +279,7 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
         </button>
 
         <nav className="flex items-center gap-1 overflow-x-auto" aria-label="Mobile navigation">
-          {navItems.map((item) => {
+          {allNavItems.map((item) => {
             const active = activeView === item.id;
             return (
               <button

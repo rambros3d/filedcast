@@ -254,19 +254,39 @@ export const GuestCallView: React.FC<GuestCallViewProps> = ({
                 <span>Full HD + 48kHz WAV recorded locally</span>
               </div>
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                {localSources.map((src) => (
-                  <div key={src.sourceId} className="relative aspect-video">
-                    <VideoTile
-                      name={src.label}
-                      roleLabel={src.kind === 'screen' ? 'Screen' : 'Camera'}
-                      stream={src.stream}
-                      isLocal={src.kind === 'camera'}
-                      micMuted={micMuted}
-                      cameraOff={src.kind === 'camera' && src.sourceId === 'local-cam-1' && cameraOff}
-                      getAudioLevelDb={src.kind === 'camera' ? getLocalAudioDb : undefined}
-                    />
-                  </div>
-                ))}
+                {localSources.map((src) => {
+                  const isPrimaryCam = src.kind === 'camera' && src.sourceId === 'local-cam-1';
+                  return (
+                    <div key={src.sourceId} className="relative aspect-video">
+                      <VideoTile
+                        name={src.label}
+                        roleLabel={src.kind === 'screen' ? 'Screen' : 'Camera'}
+                        stream={src.stream}
+                        isLocal={src.kind === 'camera'}
+                        micMuted={micMuted}
+                        cameraOff={isPrimaryCam && cameraOff}
+                        getAudioLevelDb={src.kind === 'camera' ? getLocalAudioDb : undefined}
+                      />
+                      {isPrimaryCam && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setDrawerTab((cur) => (cur === 'effects' ? null : 'effects'))
+                          }
+                          title="Adjust camera appearance and audio"
+                          aria-label="Adjust camera appearance and audio"
+                          className={`absolute bottom-2 right-2 z-[5] w-7 h-7 rounded-md border flex items-center justify-center transition-colors cursor-pointer ${
+                            drawerTab === 'effects'
+                              ? 'border-[#E11D48] bg-[#E11D48] text-white'
+                              : 'border-white/20 bg-[#0E1013]/80 backdrop-blur-md text-white hover:bg-[#0E1013]/95'
+                          }`}
+                        >
+                          <Sparkles className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             </div>
           )}
@@ -304,7 +324,7 @@ export const GuestCallView: React.FC<GuestCallViewProps> = ({
                         : 'text-slate-500 dark:text-[#8B95A5]'
                     }`}
                   >
-                    Effects
+                    Appearance
                   </button>
                 </div>
                 <button
@@ -440,7 +460,7 @@ export const GuestCallView: React.FC<GuestCallViewProps> = ({
             }`}
           >
             <Sparkles className="w-4 h-4" />
-            <span>Effects</span>
+            <span>Appearance</span>
           </button>
 
           <button

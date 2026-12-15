@@ -1,13 +1,17 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   ArrowRight,
   Clock,
+  Globe,
   Radio,
   RefreshCw,
   Trash2,
+  User,
   UserPlus,
   Wifi,
 } from 'lucide-react';
+import { parseInviteInput } from '../core/inviteLink';
+import { generateFunRoomName } from '../core/roomNames';
 import type { LanAnnouncement } from '../core/types';
 import {
   useConnectionHistoryStore,
@@ -15,6 +19,8 @@ import {
 } from '../stores/useConnectionHistoryStore';
 
 interface StartupHomeViewProps {
+  displayName: string;
+  setDisplayName: (v: string) => void;
   defaultRoomTitle: string;
   defaultRoomCode: string;
   lanPeers: LanAnnouncement[];
@@ -42,6 +48,8 @@ function generateFreshRoomCode(): string {
 }
 
 export const StartupHomeView: React.FC<StartupHomeViewProps> = ({
+  displayName,
+  setDisplayName,
   defaultRoomTitle,
   defaultRoomCode,
   lanPeers,
@@ -50,7 +58,9 @@ export const StartupHomeView: React.FC<StartupHomeViewProps> = ({
   onRejoinHistoryEntry,
   onSelectLanPeer,
 }) => {
-  const [hostTitle, setHostTitle] = useState(defaultRoomTitle || 'Episode 01 — Live Studio');
+  const [hostTitle, setHostTitle] = useState(
+    () => defaultRoomTitle.trim() || generateFunRoomName()
+  );
   const [hostCode, setHostCode] = useState(defaultRoomCode);
   const [guestInput, setGuestInput] = useState('');
 
@@ -59,10 +69,12 @@ export const StartupHomeView: React.FC<StartupHomeViewProps> = ({
   const clearHistory = useConnectionHistoryStore((s) => s.clearHistory);
 
   const nearbyHosts = lanPeers.filter((p) => p.role === 'host');
+  const detectedInvite = useMemo(() => parseInviteInput(guestInput), [guestInput]);
 
   const handleHostSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    onStartAsHost(hostTitle.trim() || 'Live Studio', hostCode.trim().toUpperCase() || defaultRoomCode);
+    const resolvedTitle = hostTitle.trim() || generateFunRoomName();
+    onStartAsHost(resolvedTitle, hostCode.trim().toUpperCase() || defaultRoomCode);
   };
 
   const handleGuestSubmit = (e: React.FormEvent) => {
@@ -72,15 +84,37 @@ export const StartupHomeView: React.FC<StartupHomeViewProps> = ({
 
   return (
     <div className="min-h-screen flex flex-col justify-center">
-      <div className="w-full max-w-5xl mx-auto px-6 py-10 lg:py-14 space-y-10">
-        {/* Clean Editorial Intro */}
-        <div className="space-y-2 max-w-2xl">
-          <h1 className="font-display text-3xl sm:text-4xl font-bold tracking-tight text-slate-900 dark:text-[#F2F4F8] text-balance">
-            Welcome to Fieldcast
-          </h1>
-          <p className="text-sm sm:text-base text-slate-600 dark:text-[#8B95A5]">
-            Choose how you want to start. You will check your camera and microphone in the Green Room before going live.
-          </p>
+      <div className="w-full max-w-5xl mx-auto px-6 py-10 lg:py-14 space-y-8">
+        {/* Clean Editorial Intro + Shared Display Name */}
+        <div className="flex flex-col md:flex-row md:items-end justify-between gap-6">
+          <div className="space-y-2 max-w-xl">
+            <h1 className="font-display text-3xl sm:text-4xl font-bold tracking-tight text-slate-900 dark:text-[#F2F4F8] text-balance">
+              Welcome to Fieldcast
+            </h1>
+            <p className="text-sm sm:text-base text-slate-600 dark:text-[#8B95A5]">
+              Start a studio or join with a link. You will check your camera and microphone in the Green Room next.
+            </p>
+          </div>
+
+          <div className="w-full md:w-72 shrink-0">
+            <label
+              htmlFor="startup-display-name"
+              className="block text-xs font-medium text-slate-700 dark:text-[#CBD5E1] mb-1.5"
+            >
+              Your Display Name
+            </label>
+            <div className="relative">
+              <User className="w-4 h-4 text-slate-400 dark:text-[#6E7787] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                id="startup-display-name"
+                type="text"
+                value={displayName}
+                onChange={(e) => setDisplayName(e.target.value)}
+                placeholder="Alex Rivera"
+                className="w-full pl-9 pr-3 py-2 text-sm rounded-md border border-slate-200 dark:border-[#262B34] bg-white dark:bg-[#14171C] text-slate-900 dark:text-[#F2F4F8] focus:border-[#E11D48] focus:outline-none"
+              />
+            </div>
+          </div>
         </div>
 
         {/* Two Clear Equal-Height Role Cards */}
@@ -113,14 +147,25 @@ export const StartupHomeView: React.FC<StartupHomeViewProps> = ({
                   >
                     Show or Room Name
                   </label>
-                  <input
-                    id="startup-host-title"
-                    type="text"
-                    value={hostTitle}
-                    onChange={(e) => setHostTitle(e.target.value)}
-                    placeholder="e.g. Weekly Design Review"
-                    className="w-full px-3 py-2 text-sm rounded-md border border-slate-200 dark:border-[#262B34] bg-slate-50 dark:bg-[#0E1013] text-slate-900 dark:text-[#F2F4F8]"
-                  />
+                  <div className="flex items-center gap-2">
+                    <input
+                      id="startup-host-title"
+                      type="text"
+                      value={hostTitle}
+                      onChange={(e) => setHostTitle(e.target.value)}
+                      placeholder="e.g. Cool Watermelon"
+                      className="flex-1 min-w-0 px-3 py-2 text-sm rounded-md border border-slate-200 dark:border-[#262B34] bg-slate-50 dark:bg-[#0E1013] text-slate-900 dark:text-[#F2F4F8]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setHostTitle((cur) => generateFunRoomName(cur))}
+                      title="Generate random room name"
+                      aria-label="Generate random room name"
+                      className="px-3 py-2 rounded-md border border-slate-200 dark:border-[#262B34] text-slate-600 dark:text-[#8B95A5] hover:text-slate-900 dark:hover:text-[#F2F4F8] transition-colors cursor-pointer shrink-0"
+                    >
+                      <RefreshCw className="w-4 h-4" />
+                    </button>
+                  </div>
                 </div>
 
                 <div>
@@ -175,7 +220,7 @@ export const StartupHomeView: React.FC<StartupHomeViewProps> = ({
                     Join as a Guest
                   </h2>
                   <p className="text-xs text-slate-500 dark:text-[#8B95A5]">
-                    Connect to a Host using a room code, invite link, or pairing ticket.
+                    Paste any invite link, room code, or QR ticket — network mode auto-detects.
                   </p>
                 </div>
               </div>
@@ -186,7 +231,7 @@ export const StartupHomeView: React.FC<StartupHomeViewProps> = ({
                     htmlFor="startup-guest-input"
                     className="block text-xs font-medium text-slate-700 dark:text-[#CBD5E1] mb-1.5"
                   >
-                    Room Code, Invite Link, or Ticket
+                    Invite Link, Room Code, or Ticket
                   </label>
                   <input
                     id="startup-guest-input"
@@ -196,9 +241,20 @@ export const StartupHomeView: React.FC<StartupHomeViewProps> = ({
                     placeholder="e.g. FC-4821 or paste invite link"
                     className="w-full px-3 py-2 text-sm rounded-md border border-slate-200 dark:border-[#262B34] bg-slate-50 dark:bg-[#0E1013] text-slate-900 dark:text-[#F2F4F8]"
                   />
-                  <p className="text-[11px] text-slate-500 dark:text-[#8B95A5] mt-1.5">
-                    Leave blank if you want to test your mic and camera first.
-                  </p>
+                  {detectedInvite ? (
+                    <p className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#16A34A] mt-1.5">
+                      {detectedInvite.kind === 'lan' ? (
+                        <Wifi className="w-3.5 h-3.5 shrink-0" />
+                      ) : (
+                        <Globe className="w-3.5 h-3.5 shrink-0" />
+                      )}
+                      <span className="truncate">Auto-detected: {detectedInvite.label}</span>
+                    </p>
+                  ) : (
+                    <p className="text-[11px] text-slate-500 dark:text-[#8B95A5] mt-1.5">
+                      Leave blank if you just want to check your camera and microphone first.
+                    </p>
+                  )}
                 </div>
 
                 {nearbyHosts.length > 0 && (

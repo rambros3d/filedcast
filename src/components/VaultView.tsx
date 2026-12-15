@@ -34,12 +34,14 @@ interface VaultViewProps {
   onGoToStudio: () => void;
   onNotify: (msg: string) => void;
   refreshToken: number;
+  embedded?: boolean;
 }
 
 export const VaultView: React.FC<VaultViewProps> = ({
   onGoToStudio,
   onNotify,
   refreshToken,
+  embedded = false,
 }) => {
   const [sessions, setSessions] = useState<StudioSession[]>([]);
   const [loading, setLoading] = useState(true);
@@ -146,28 +148,47 @@ export const VaultView: React.FC<VaultViewProps> = ({
   const totalSessionBytes = tracks.reduce((acc, t) => acc + t.totalBytes, 0);
 
   return (
-    <div className="max-w-[1280px] mx-auto px-6 py-8">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-6 border-b border-slate-200 dark:border-[#262B34]">
-        <div>
-          <p className="text-xs font-mono text-slate-500 dark:text-[#8B95A5] mb-1.5">
-            Local Crash-Safe IndexedDB Vault · 100% On-Device Ownership
+    <div className={embedded ? '' : 'max-w-[1280px] mx-auto px-6 py-8'}>
+      {/* Header / Filter Bar */}
+      {embedded ? (
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-200 dark:border-[#262B34]">
+          <p className="text-xs font-mono text-slate-500 dark:text-[#8B95A5]">
+            Local Crash-Safe IndexedDB Vault · {sessions.length}{' '}
+            {sessions.length === 1 ? 'session' : 'sessions'}
           </p>
-          <h1 className="text-2xl md:text-3xl font-bold tracking-tight text-slate-900 dark:text-[#F2F4F8]">
-            Recorded Sessions & ISO Tracks
-          </h1>
+          <div className="relative w-full sm:w-64">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Filter sessions..."
+              className="w-full pl-9 pr-3 py-2 text-xs rounded-md border border-slate-200 dark:border-[#262B34] bg-white dark:bg-[#14171C] text-slate-900 dark:text-[#F2F4F8]"
+            />
+          </div>
         </div>
-        <div className="relative w-full sm:w-64">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Filter sessions..."
-            className="w-full pl-9 pr-3 py-2 text-xs rounded-md border border-slate-200 dark:border-[#262B34] bg-white dark:bg-[#16191E] text-slate-900 dark:text-[#F2F4F8]"
-          />
+      ) : (
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-6 border-b border-slate-200 dark:border-[#262B34]">
+          <div>
+            <p className="text-xs font-mono text-slate-500 dark:text-[#8B95A5] mb-1.5">
+              Local Crash-Safe IndexedDB Vault · 100% On-Device Ownership
+            </p>
+            <h1 className="text-2xl md:text-3xl font-bold tracking-tight text-slate-900 dark:text-[#F2F4F8]">
+              Recorded Sessions & ISO Tracks
+            </h1>
+          </div>
+          <div className="relative w-full sm:w-64">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Filter sessions..."
+              className="w-full pl-9 pr-3 py-2 text-xs rounded-md border border-slate-200 dark:border-[#262B34] bg-white dark:bg-[#16191E] text-slate-900 dark:text-[#F2F4F8]"
+            />
+          </div>
         </div>
-      </div>
+      )}
 
       {loading ? (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 mt-8">

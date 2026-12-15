@@ -18,6 +18,7 @@ import {
   Monitor,
   Camera,
   Radio,
+  Settings,
   PanelRightClose,
   PanelRightOpen,
   Plus,
@@ -52,20 +53,17 @@ import { QUALITY_PRESETS } from '../core/types';
 import { useBroadcastStore } from '../stores/useBroadcastStore';
 import { useRtmpStore } from '../stores/useRtmpStore';
 import { useStreamChatStore } from '../stores/useStreamChatStore';
-import { AutomationMcpPanel } from './AutomationMcpPanel';
 import { CompactLiveCueDeck } from './CompactLiveCueDeck';
-import { EffectsPanel } from './EffectsPanel';
 import { KnockBanner } from './KnockBanner';
 import { MySourcesPopover } from './MySourcesPopover';
 import { ProgramStageCanvas } from './ProgramStageCanvas';
-import { RtmpPanel } from './RtmpPanel';
 import { SceneBar } from './SceneBar';
+import type { SettingsCategory } from './SettingsWorkspaceView';
 import type { SourcesCategory } from './SourcesWorkspaceView';
 import { UnifiedLiveChatPanel } from './UnifiedLiveChatPanel';
 
-type ConsoleTab = 'chat' | 'show' | 'stream' | 'settings';
+type ConsoleTab = 'chat' | 'show' | 'stream';
 type ShowSubTab = 'pads' | 'markers';
-type SettingsSubTab = 'effects' | 'automation';
 
 interface StudioStageViewProps {
   session: StudioSession | null;
@@ -122,7 +120,7 @@ interface StudioStageViewProps {
   onNotify?: (msg: string) => void;
   onOpenConnectModal: () => void;
   onDisconnectPeer: (peerId: string) => void;
-  onOpenVault: () => void;
+  onOpenSettings: (category?: SettingsCategory) => void;
 }
 
 const MARKER_CATEGORIES: MarkerCategory[] = ['Highlight', 'Cut', 'Chapter', 'Note'];
@@ -182,12 +180,11 @@ export const StudioStageView: React.FC<StudioStageViewProps> = ({
   onNotify,
   onOpenConnectModal,
   onDisconnectPeer,
-  onOpenVault,
+  onOpenSettings,
 }) => {
   const [panelOpen, setPanelOpen] = useState(true);
   const [consoleTab, setConsoleTab] = useState<ConsoleTab>('chat');
   const [showSubTab, setShowSubTab] = useState<ShowSubTab>('pads');
-  const [settingsSubTab, setSettingsSubTab] = useState<SettingsSubTab>('effects');
   const [sourcesMenuOpen, setSourcesMenuOpen] = useState(false);
   const [markerCategory, setMarkerCategory] = useState<MarkerCategory>('Highlight');
   const [markerText, setMarkerText] = useState('');
@@ -205,6 +202,9 @@ export const StudioStageView: React.FC<StudioStageViewProps> = ({
   const localPinnedChatMessage = useStreamChatStore((s) => s.pinnedMessage);
   const localStreamChatCount = useStreamChatStore((s) => s.messages.length);
   const isLiveRtmp = useRtmpStore((s) => s.isLive);
+  const rtmpTargets = useRtmpStore((s) => s.targets);
+  const rtmpBitrateKbps = useRtmpStore((s) => s.videoBitrateKbps);
+  const rtmpStatusMessage = useRtmpStore((s) => s.bridgeStatusMessage);
 
   const activeScene = useMemo(
     () => scenes.find((s) => s.id === activeSceneId) || scenes[0],
@@ -215,10 +215,6 @@ export const StudioStageView: React.FC<StudioStageViewProps> = ({
     [lowerThirds, activeLowerThirdId]
   );
 
-  const localCameras = useMemo(
-    () => localSources.filter((s) => s.kind === 'camera'),
-    [localSources]
-  );
   const activeScreenCount = useMemo(
     () => localSources.filter((s) => s.kind === 'screen').length,
     [localSources]
@@ -263,7 +259,6 @@ export const StudioStageView: React.FC<StudioStageViewProps> = ({
     { id: 'chat', label: totalChatCount > 0 ? `Chat (${totalChatCount})` : 'Chat' },
     { id: 'show', label: 'Show' },
     { id: 'stream', label: effectiveLiveRtmp ? 'Stream *' : 'Stream' },
-    { id: 'settings', label: 'Settings' },
   ];
 
   const handleMarkerSubmit = (e: React.FormEvent) => {
@@ -302,9 +297,8 @@ export const StudioStageView: React.FC<StudioStageViewProps> = ({
     }
 
     if (!isManagerMode && !hasConfiguredRtmpTargets) {
-      setPanelOpen(true);
-      setConsoleTab('stream');
-      onNotify?.('Add a stream destination in the Stream panel to go live.');
+      onOpenSettings('stream');
+      onNotify?.('Add a stream destination in Settings → Stream Keys to go live.');
       return;
     }
 
@@ -457,11 +451,11 @@ export const StudioStageView: React.FC<StudioStageViewProps> = ({
           )}
         </div>
 
-        {/* Right: Collapsible 4-Tab Studio Panel */}
+        {/* Right: Collapsible 3-Tab Studio Panel */}
         {panelOpen && (
           <aside className="w-full lg:w-[360px] xl:w-[380px] border-t lg:border-t-0 lg:border-l border-slate-200 dark:border-[#262B34] bg-white dark:bg-[#14171C] flex flex-col min-h-[260px] lg:min-h-0 shrink-0">
-            {/* Fixed 4-Tab Bar (Zero Horizontal Scrolling) */}
-            <div className="grid grid-cols-4 gap-1 p-2 border-b border-slate-200 dark:border-[#262B34] bg-slate-50 dark:bg-[#101317] shrink-0">
+            {/* Fixed 3-Tab Bar (Zero Horizontal Scrolling) */}
+            <div className="grid grid-cols-3 gap-1 p-2 border-b border-slate-200 dark:border-[#262B34] bg-slate-50 dark:bg-[#101317] shrink-0">
               {consoleTabs.map((tab) => (
                 <button
                   key={tab.id}
@@ -738,12 +732,81 @@ export const StudioStageView: React.FC<StudioStageViewProps> = ({
                 </div>
               )}
 
-              {/* TAB 3: STREAM (RTMP GO LIVE + PARTICIPANTS & SYNC) */}
+              {/* TAB 3: STREAM (LIVE STATUS + PARTICIPANTS & SYNC) */}
               {consoleTab === 'stream' && (
                 <div className="space-y-6">
                   {role === 'host' && (
-                    <div className="pb-5 border-b border-slate-200 dark:border-[#262B34]">
-                      <RtmpPanel onStartStream={onStartRtmp} onStopStream={onStopRtmp} />
+                    <div className="pb-5 border-b border-slate-200 dark:border-[#262B34] space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <span
+                            className={`w-2 h-2 rounded-full ${
+                              effectiveLiveRtmp ? 'bg-[#E11D48]' : 'bg-[#16A34A]'
+                            }`}
+                          />
+                          <h3 className="text-sm font-semibold text-slate-900 dark:text-[#F2F4F8]">
+                            {effectiveLiveRtmp ? 'Live Broadcast Active' : 'RTMP Broadcast'}
+                          </h3>
+                        </div>
+                        <span className="font-mono text-[11px] tabular-nums text-slate-500 dark:text-[#8B95A5]">
+                          {rtmpBitrateKbps} kbps
+                        </span>
+                      </div>
+
+                      {rtmpStatusMessage && (
+                        <p className="text-xs text-slate-600 dark:text-[#8B95A5]">
+                          {rtmpStatusMessage}
+                        </p>
+                      )}
+
+                      {rtmpTargets.filter((t) => t.enabled && t.streamKey.trim().length > 0)
+                        .length === 0 ? (
+                        <p className="text-xs text-slate-500 dark:text-[#8B95A5]">
+                          No stream keys configured yet. Add YouTube, Twitch, Kick, or custom RTMP
+                          keys in Settings.
+                        </p>
+                      ) : (
+                        <div className="divide-y divide-slate-100 dark:divide-[#262B34] rounded-lg border border-slate-200 dark:border-[#262B34] bg-slate-50 dark:bg-[#191D24]">
+                          {rtmpTargets
+                            .filter((t) => t.enabled && t.streamKey.trim().length > 0)
+                            .map((t) => (
+                              <div
+                                key={t.id}
+                                className="px-3 py-2 flex items-center justify-between gap-2 text-xs"
+                              >
+                                <span className="font-medium text-slate-900 dark:text-[#F2F4F8] truncate">
+                                  {t.label}
+                                </span>
+                                <span className="font-mono text-[11px] text-[#16A34A] shrink-0">
+                                  {effectiveLiveRtmp ? 'Streaming' : 'Armed'}
+                                </span>
+                              </div>
+                            ))}
+                        </div>
+                      )}
+
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={handleGoLiveClick}
+                          className={`flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                            effectiveLiveRtmp
+                              ? 'bg-[#E11D48] hover:bg-[#BE123C] text-white'
+                              : 'bg-slate-900 dark:bg-[#F2F4F8] text-white dark:text-[#0E1013] hover:opacity-90'
+                          }`}
+                        >
+                          <Radio className="w-3.5 h-3.5" />
+                          <span>{effectiveLiveRtmp ? 'End Live' : 'Go Live'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onOpenSettings('stream')}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md border border-slate-200 dark:border-[#262B34] bg-white dark:bg-[#191D24] text-slate-800 dark:text-[#F2F4F8] hover:border-slate-300 dark:hover:border-[#394150] whitespace-nowrap cursor-pointer"
+                        >
+                          <Settings className="w-3.5 h-3.5" />
+                          <span>Manage Stream Keys</span>
+                        </button>
+                      </div>
                     </div>
                   )}
 
@@ -796,11 +859,11 @@ export const StudioStageView: React.FC<StudioStageViewProps> = ({
                           {recordingState === 'idle' && (
                             <button
                               type="button"
-                              onClick={onOpenVault}
+                              onClick={() => onOpenSettings('vault')}
                               className="inline-flex items-center gap-1 text-xs font-medium text-[#E11D48] hover:underline cursor-pointer"
                             >
                               <HardDrive className="w-3 h-3" />
-                              Vault
+                              Open Vault
                             </button>
                           )}
                         </div>
@@ -894,44 +957,6 @@ export const StudioStageView: React.FC<StudioStageViewProps> = ({
                       </div>
                     )}
                   </div>
-                </div>
-              )}
-
-              {/* TAB 4: SETTINGS (CAMERA/AUDIO EFFECTS + MCP AUTOMATION) */}
-              {consoleTab === 'settings' && (
-                <div className="space-y-4">
-                  {role === 'host' && (
-                    <div className="grid grid-cols-2 gap-1 p-1 rounded-md bg-slate-100 dark:bg-[#0E1013] border border-slate-200 dark:border-[#262B34]">
-                      <button
-                        type="button"
-                        onClick={() => setSettingsSubTab('effects')}
-                        className={`py-1.5 text-xs font-medium rounded transition-colors cursor-pointer ${
-                          settingsSubTab === 'effects'
-                            ? 'bg-white dark:bg-[#242A34] text-slate-900 dark:text-[#F2F4F8]'
-                            : 'text-slate-500 dark:text-[#8B95A5]'
-                        }`}
-                      >
-                        Camera &amp; Audio
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setSettingsSubTab('automation')}
-                        className={`py-1.5 text-xs font-medium rounded transition-colors cursor-pointer ${
-                          settingsSubTab === 'automation'
-                            ? 'bg-white dark:bg-[#242A34] text-slate-900 dark:text-[#F2F4F8]'
-                            : 'text-slate-500 dark:text-[#8B95A5]'
-                        }`}
-                      >
-                        MCP Automation
-                      </button>
-                    </div>
-                  )}
-
-                  {role === 'host' && settingsSubTab === 'automation' ? (
-                    <AutomationMcpPanel />
-                  ) : (
-                    <EffectsPanel localCameras={localCameras} />
-                  )}
                 </div>
               )}
             </div>
