@@ -251,6 +251,7 @@ impl IrohNodeManager {
             "custom-relay" => {
                 let relay_url = parsed_custom_url.expect("validated above");
                 Endpoint::builder(presets::Empty)
+                    .crypto_provider(Arc::new(rustls::crypto::ring::default_provider()))
                     .relay_mode(RelayMode::Custom(RelayMap::from_iter([relay_url])))
                     .alpns(vec![STUDIO_ALPN.to_vec()])
                     .bind()
@@ -258,6 +259,7 @@ impl IrohNodeManager {
                     .map_err(|e| format!("Failed to bind Iroh custom-relay endpoint: {e}"))?
             }
             _ => Endpoint::builder(presets::Empty)
+                .crypto_provider(Arc::new(rustls::crypto::ring::default_provider()))
                 .alpns(vec![STUDIO_ALPN.to_vec()])
                 .bind()
                 .await
@@ -865,4 +867,116 @@ async fn drive_connection(
             endpoint_id,
         },
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::str::FromStr;
+
+    #[tokio::test]
+    async fn iroh_lan_only_endpoint_ticket_and_frame_multiplexing() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+
+        let host_ep = Endpoint::builder(presets::Empty)
+            .crypto_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .alpns(vec![STUDIO_ALPN.to_vec()])
+            .bind()
+            .await
+            .expect("host endpoint bind should succeed");
+
+        let guest_ep = Endpoint::builder(presets::Empty)
+            .crypto_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .alpns(vec![STUDIO_ALPN.to_vec()])
+            .bind()
+            .await
+            .expect("guest endpoint bind should succeed");
+
+        let ticket = EndpointTicket::new(host_ep.addr()).to_string();
+        let parsed_ticket = EndpointTicket::from_str(&ticket).expect("ticket should parse");
+
+        let accept_task = tokio::spawn(async move {
+            let incoming = host_ep.accept().await.expect("incoming connection");
+            let conn = incoming.await.expect("accept handshake");
+
+            let mut received = Vec::new();
+            for _ in 0..3 {
+                let mut recv = conn.accept_uni().await.expect("accept_uni");
+                let mut prefix = [0u8; 9];
+                recv.read_exact(&mut prefix).await.expect("read prefix");
+                let kind = prefix[0];
+                let h_len = u32::from_be_bytes([prefix[1], prefix[2], prefix[3], prefix[4]]) as usize;
+                let p_len = u32::from_be_bytes([prefix[5], prefix[6], prefix[7], prefix[8]]) as usize;
+                let mut h_buf = vec![0u8; h_len];
+                let mut p_buf = vec![0u8; p_len];
+                if h_len > 0 {
+                    recv.read_exact(&mut h_buf).await.expect("read header");
+                }
+                if p_len > 0 {
+                    recv.read_exact(&mut p_buf).await.expect("read payload");
+                }
+                received.push((kind, h_buf, p_buf));
+            }
+            received
+        });
+
+        let conn = guest_ep
+            .connect(parsed_ticket.endpoint_addr().clone(), STUDIO_ALPN)
+            .await
+            .expect("guest connect via EndpointTicket");
+
+        send_frame(
+            &conn,
+            FRAME_HELLO,
+            &HelloHeader {
+                peer_id: "guest-1".into(),
+                display_name: "Android Guest".into(),
+                role: "guest".into(),
+                room_code: "FC-4242".into(),
+            },
+            &[],
+        )
+        .await
+        .expect("send FRAME_HELLO");
+
+        send_frame(
+            &conn,
+            FRAME_CONTROL,
+            &ControlHeader {
+                from_peer_id: "guest-1".into(),
+                room_code: "FC-4242".into(),
+            },
+            br#"{"type":"chat","text":"hello-quic"}"#,
+        )
+        .await
+        .expect("send FRAME_CONTROL");
+
+        send_frame(
+            &conn,
+            FRAME_ISO,
+            &IsoHeader {
+                from_peer_id: "guest-1".into(),
+                session_id: "sess-1".into(),
+                chunk_key: "chunk-0001".into(),
+                sha256: "deadbeef".into(),
+                byte_length: 4,
+            },
+            b"WAV!",
+        )
+        .await
+        .expect("send FRAME_ISO");
+
+        let frames = tokio::time::timeout(Duration::from_secs(5), accept_task)
+            .await
+            .expect("accept timeout")
+            .expect("accept join");
+
+        assert_eq!(frames.len(), 3);
+        let kinds: Vec<u8> = frames.iter().map(|f| f.0).collect();
+        assert!(kinds.contains(&FRAME_HELLO));
+        assert!(kinds.contains(&FRAME_CONTROL));
+        assert!(kinds.contains(&FRAME_ISO));
+
+        guest_ep.close().await;
+    }
 }

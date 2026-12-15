@@ -8,3 +8,4 @@ coverage/
 !.env.example
 src-tauri/target/
 src-tauri/gen/
+tests/native-e2e/artifacts/

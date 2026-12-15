@@ -278,6 +278,10 @@ async fn youtube_poll_live_chat(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Ensure rustls has a process-wide crypto provider (ring) before iroh/noq
+    // binds any QUIC endpoints on Linux or Android.
+    let _ = rustls::crypto::ring::default_provider().install_default();
+
     // WebKitGTK's DMA-BUF renderer crashes with
     // "Gdk-Message: Error 71 (Protocol error) dispatching to Wayland display"
     // on some GPU drivers (notably NVIDIA under Wayland). Disable it by default
