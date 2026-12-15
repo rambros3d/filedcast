@@ -119,7 +119,7 @@ jobs:
           args: ${{ matrix.args }}
 
   build-android:
-    name: Android (APK + AAB)
+    name: Android (Universal APK)
     needs: prepare-release
     runs-on: ubuntu-latest
     steps:
@@ -166,10 +166,10 @@ jobs:
             npm install
           fi
 
-      - name: Generate icons and initialize Tauri Android project
+      - name: Initialize Tauri Android project and generate platform icons
         run: |
-          npx @tauri-apps/cli@2 icon src-tauri/icons/icon.png
           npx @tauri-apps/cli@2 android init --ci
+          npx @tauri-apps/cli@2 icon src-tauri/icons/icon.png
 
       - name: Declare camera, microphone & LAN permissions in Android manifest
         run: |
@@ -193,10 +193,10 @@ jobs:
           print(path.read_text())
           PY
 
-      - name: Build Android APK and AAB
-        run: npx @tauri-apps/cli@2 android build --apk --aab
+      - name: Build Android Universal APK
+        run: npx @tauri-apps/cli@2 android build --apk
 
-      - name: Sign Android release artifacts
+      - name: Sign Android release APK
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -204,7 +204,7 @@ jobs:
           KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           if [ -z "$KEYSTORE_B64" ]; then
-            echo "No Android keystore secret configured; artifacts will stay unsigned."
+            echo "No Android keystore secret configured; APK will stay unsigned."
             exit 0
           fi
           echo "$KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/upload-keystore.jks"
@@ -218,28 +218,21 @@ jobs:
             mv "$apk.signed" "$apk"
             echo "Signed $apk"
           done
-          for aab in src-tauri/gen/android/app/build/outputs/bundle/**/*.aab; do
-            jarsigner -keystore "$RUNNER_TEMP/upload-keystore.jks" -storepass "$KEYSTORE_PASS" \
-              -keypass "$KEY_PASS" -sigalg SHA256withRSA -digestalg SHA-256 "$aab" "$KEY_ALIAS"
-            echo "Signed $aab"
-          done
 
-      - name: Collect Android release artifacts
+      - name: Collect Android release APK
         run: |
           mkdir -p android-release
           find src-tauri/gen/android/app/build/outputs/apk -type f -name "*.apk" -exec cp {} android-release/ \;
-          find src-tauri/gen/android/app/build/outputs/bundle -type f -name "*.aab" -exec cp {} android-release/ \;
           for f in android-release/*.apk; do
             [ -e "$f" ] || continue
             mv "$f" "${f/-unsigned/}"
           done
           ls -la android-release
 
-      - name: Upload Android APK & AAB to GitHub Release
+      - name: Upload Android APK to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.prepare-release.outputs.tag_name }}
           draft: true
           files: |
             android-release/*.apk
-            android-release/*.aab
