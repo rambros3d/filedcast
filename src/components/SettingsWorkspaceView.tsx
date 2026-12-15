@@ -145,7 +145,7 @@ export const SettingsWorkspaceView: React.FC<SettingsWorkspaceViewProps> = ({
     {
       id: 'stream',
       label: 'Stream Keys',
-      subtitle: 'RTMP destinations & bitrate',
+      subtitle: 'Accounts, channels & bitrate',
       icon: <Radio className="w-4 h-4 shrink-0" />,
       hostOnly: true,
       activeDot: isLiveRtmp,
@@ -331,7 +331,7 @@ export const SettingsWorkspaceView: React.FC<SettingsWorkspaceViewProps> = ({
                 {category === 'vault'
                   ? 'Review, play back, and export lossless local WAV audio, HD video, and timestamp markers.'
                   : category === 'stream'
-                    ? 'Configure RTMP destinations, bitrate targets, and 1080p Program Master output.'
+                    ? 'Add YouTube, Twitch, Kick, or Custom RTMP accounts (including multiple channels per platform) and configure output bitrate.'
                     : category === 'mcp'
                       ? 'Connect local AI coding or production agents via MCP and manage Co-Director permissions.'
                       : 'Choose strict LAN-only operation or serverless P2P WAN relay transport.'}
@@ -360,7 +360,11 @@ export const SettingsWorkspaceView: React.FC<SettingsWorkspaceViewProps> = ({
           {/* SECTION 2: STREAM KEYS (HOST ONLY) */}
           {category === 'stream' && isHost && (
             <div className="rounded-xl border border-slate-200 dark:border-[#262B34] bg-white dark:bg-[#14171C] p-6">
-              <RtmpPanel onStartStream={onStartRtmp} onStopStream={onStopRtmp} />
+              <RtmpPanel
+                onStartStream={onStartRtmp}
+                onStopStream={onStopRtmp}
+                onNotify={onNotify}
+              />
             </div>
           )}
 

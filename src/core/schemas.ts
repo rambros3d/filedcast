@@ -10,9 +10,18 @@ export const RtmpUrlSchema = z
 
 export const RtmpTargetInputSchema = z.object({
   platform: z.enum(['YouTube', 'Twitch', 'Kick', 'Custom']),
-  label: z.string().trim().min(1, 'Label is required').max(48),
+  label: z.string().trim().min(1, 'Account name is required').max(64),
   rtmpUrl: RtmpUrlSchema,
   streamKey: z.string().trim().min(4, 'Stream key must be at least 4 characters').max(256),
+});
+
+export const ScheduledBroadcastInputSchema = z.object({
+  title: z.string().trim().min(1, 'Stream title is required').max(100),
+  description: z.string().trim().max(500).optional().default(''),
+  privacyStatus: z.enum(['public', 'unlisted', 'private']).default('unlisted'),
+  scheduledStartTime: z.string().trim().max(64).nullable().optional(),
+  latencyPreference: z.enum(['normal', 'low', 'ultraLow']).default('low'),
+  streamKeyOverride: z.string().trim().max(256).optional().default(''),
 });
 
 const RemoteSourceDescriptorSchema = z.object({

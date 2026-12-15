@@ -60,6 +60,7 @@ import { ProgramStageCanvas } from './ProgramStageCanvas';
 import { SceneBar } from './SceneBar';
 import type { SettingsCategory } from './SettingsWorkspaceView';
 import type { SourcesCategory } from './SourcesWorkspaceView';
+import { StudioStreamPanel } from './StudioStreamPanel';
 import { UnifiedLiveChatPanel } from './UnifiedLiveChatPanel';
 
 type ConsoleTab = 'chat' | 'show' | 'stream';
@@ -202,9 +203,6 @@ export const StudioStageView: React.FC<StudioStageViewProps> = ({
   const localPinnedChatMessage = useStreamChatStore((s) => s.pinnedMessage);
   const localStreamChatCount = useStreamChatStore((s) => s.messages.length);
   const isLiveRtmp = useRtmpStore((s) => s.isLive);
-  const rtmpTargets = useRtmpStore((s) => s.targets);
-  const rtmpBitrateKbps = useRtmpStore((s) => s.videoBitrateKbps);
-  const rtmpStatusMessage = useRtmpStore((s) => s.bridgeStatusMessage);
 
   const activeScene = useMemo(
     () => scenes.find((s) => s.id === activeSceneId) || scenes[0],
@@ -736,78 +734,14 @@ export const StudioStageView: React.FC<StudioStageViewProps> = ({
               {consoleTab === 'stream' && (
                 <div className="space-y-6">
                   {role === 'host' && (
-                    <div className="pb-5 border-b border-slate-200 dark:border-[#262B34] space-y-3">
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2">
-                          <span
-                            className={`w-2 h-2 rounded-full ${
-                              effectiveLiveRtmp ? 'bg-[#E11D48]' : 'bg-[#16A34A]'
-                            }`}
-                          />
-                          <h3 className="text-sm font-semibold text-slate-900 dark:text-[#F2F4F8]">
-                            {effectiveLiveRtmp ? 'Live Broadcast Active' : 'RTMP Broadcast'}
-                          </h3>
-                        </div>
-                        <span className="font-mono text-[11px] tabular-nums text-slate-500 dark:text-[#8B95A5]">
-                          {rtmpBitrateKbps} kbps
-                        </span>
-                      </div>
-
-                      {rtmpStatusMessage && (
-                        <p className="text-xs text-slate-600 dark:text-[#8B95A5]">
-                          {rtmpStatusMessage}
-                        </p>
-                      )}
-
-                      {rtmpTargets.filter((t) => t.enabled && t.streamKey.trim().length > 0)
-                        .length === 0 ? (
-                        <p className="text-xs text-slate-500 dark:text-[#8B95A5]">
-                          No stream keys configured yet. Add YouTube, Twitch, Kick, or custom RTMP
-                          keys in Settings.
-                        </p>
-                      ) : (
-                        <div className="divide-y divide-slate-100 dark:divide-[#262B34] rounded-lg border border-slate-200 dark:border-[#262B34] bg-slate-50 dark:bg-[#191D24]">
-                          {rtmpTargets
-                            .filter((t) => t.enabled && t.streamKey.trim().length > 0)
-                            .map((t) => (
-                              <div
-                                key={t.id}
-                                className="px-3 py-2 flex items-center justify-between gap-2 text-xs"
-                              >
-                                <span className="font-medium text-slate-900 dark:text-[#F2F4F8] truncate">
-                                  {t.label}
-                                </span>
-                                <span className="font-mono text-[11px] text-[#16A34A] shrink-0">
-                                  {effectiveLiveRtmp ? 'Streaming' : 'Armed'}
-                                </span>
-                              </div>
-                            ))}
-                        </div>
-                      )}
-
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={handleGoLiveClick}
-                          className={`flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-                            effectiveLiveRtmp
-                              ? 'bg-[#E11D48] hover:bg-[#BE123C] text-white'
-                              : 'bg-slate-900 dark:bg-[#F2F4F8] text-white dark:text-[#0E1013] hover:opacity-90'
-                          }`}
-                        >
-                          <Radio className="w-3.5 h-3.5" />
-                          <span>{effectiveLiveRtmp ? 'End Live' : 'Go Live'}</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onOpenSettings('stream')}
-                          className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md border border-slate-200 dark:border-[#262B34] bg-white dark:bg-[#191D24] text-slate-800 dark:text-[#F2F4F8] hover:border-slate-300 dark:hover:border-[#394150] whitespace-nowrap cursor-pointer"
-                        >
-                          <Settings className="w-3.5 h-3.5" />
-                          <span>Manage Stream Keys</span>
-                        </button>
-                      </div>
-                    </div>
+                    <StudioStreamPanel
+                      roomTitle={roomTitle}
+                      effectiveLiveRtmp={effectiveLiveRtmp}
+                      canControlLifecycle={canDirectorLifecycle}
+                      onGoLive={handleGoLiveClick}
+                      onOpenStreamSettings={() => onOpenSettings('stream')}
+                      onNotify={onNotify}
+                    />
                   )}
 
                   {/* Participants & Recording Sync */}

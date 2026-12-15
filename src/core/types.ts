@@ -437,6 +437,48 @@ export interface DirectorStateSnapshot {
 
 export type RtmpPlatform = 'YouTube' | 'Twitch' | 'Kick' | 'Custom';
 
+export type StreamAccountAuthMode = 'oauth' | 'manual';
+
+export type StreamPrivacyStatus = 'public' | 'unlisted' | 'private';
+
+export type StreamLatencyPreference = 'normal' | 'low' | 'ultraLow';
+
+export interface StreamAccount {
+  id: string;
+  platform: RtmpPlatform;
+  authMode: StreamAccountAuthMode;
+  label: string;
+  channelId?: string;
+  channelHandle?: string;
+  avatarUrl?: string;
+  email?: string;
+  rtmpUrl: string;
+  /** Manual accounts store their stream key locally; OAuth accounts resolve ingest keys on the server. */
+  streamKey: string;
+  enabled: boolean;
+  /** Null means "Default / Reusable Stream Key"; otherwise points to a ScheduledBroadcast ID. */
+  selectedBroadcastId: string | null;
+  status: 'idle' | 'streaming' | 'error';
+  errorMessage?: string;
+  createdAt: number;
+}
+
+export interface ScheduledBroadcast {
+  id: string;
+  accountId: string;
+  source: 'youtube-api' | 'local';
+  title: string;
+  description: string;
+  privacyStatus: StreamPrivacyStatus;
+  scheduledStartTime: string | null;
+  lifeCycleStatus: string;
+  boundStreamId?: string | null;
+  latencyPreference?: StreamLatencyPreference;
+  rtmpUrlOverride?: string | null;
+  streamKeyOverride?: string | null;
+  maskedKey?: string | null;
+}
+
 export interface RtmpTarget {
   id: string;
   platform: RtmpPlatform;

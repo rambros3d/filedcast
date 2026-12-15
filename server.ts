@@ -3,10 +3,32 @@ import crypto from 'crypto';
 import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import cookieParser from 'cookie-parser';
 import express from 'express';
 import { WebSocketServer, WebSocket } from 'ws';
 import { createServer as createViteServer } from 'vite';
 import { z } from 'zod';
+import {
+  YT_SESSION_COOKIE_NAME,
+  YT_STATE_COOKIE_NAME,
+  buildYoutubeAuthUrl,
+  consumeOAuthState,
+  createOAuthState,
+  createYoutubeBroadcast,
+  exchangeYoutubeCode,
+  fetchYoutubeChannelProfile,
+  getOrCreateSessionId,
+  getRedirectUri,
+  getSessionYoutubeAccount,
+  isAllowedRequestOrigin,
+  isYoutubeOAuthConfigured,
+  listSessionYoutubeAccounts,
+  listYoutubeBroadcasts,
+  removeSessionYoutubeAccount,
+  renderOAuthCallbackHtml,
+  resolveYoutubeBroadcastIngest,
+  upsertYoutubeAccountInSession,
+} from './server/youtubeOAuth.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = 3000;
@@ -121,7 +143,7 @@ const RtmpStartSchema = z.object({
       })
     )
     .min(1)
-    .max(4),
+    .max(8),
   videoBitrateKbps: z.number().int().min(1000).max(12000).default(4500),
 });
 
@@ -130,6 +152,18 @@ const YoutubePollSchema = z.object({
   continuation: z.string().max(512).nullable().optional(),
   apiKey: z.string().max(128).nullable().optional(),
   liveChatId: z.string().max(256).nullable().optional(),
+});
+
+const CreateYoutubeBroadcastSchema = z.object({
+  title: z.string().trim().min(1, 'Broadcast title is required').max(100),
+  description: z.string().trim().max(5000).optional(),
+  privacyStatus: z.enum(['public', 'unlisted', 'private']).default('unlisted'),
+  scheduledStartTime: z.string().max(64).nullable().optional(),
+  latencyPreference: z.enum(['normal', 'low', 'ultraLow']).default('low'),
+});
+
+const ResolveYoutubeIngestSchema = z.object({
+  broadcastId: z.string().trim().max(128).nullable().optional(),
 });
 
 function isLoopbackIp(addr: string | undefined): boolean {
@@ -425,7 +459,9 @@ function safeSend(ws: WebSocket | undefined, data: unknown) {
 
 async function startServer() {
   const app = express();
+  app.set('trust proxy', 1);
   app.use(express.json({ limit: '512kb' }));
+  app.use(cookieParser());
   const server = http.createServer(app);
 
   // 1. Unified LAN ZeroConf Beacon + Invite Room Knock/Admit Signaling Server
@@ -928,6 +964,197 @@ async function startServer() {
       ffmpegAvailable: FFMPEG_AVAILABLE,
       bridgeEndpoint: '/ws/rtmp-bridge',
     });
+  });
+
+  // 4. Multi-Account YouTube OAuth 2.0 & Live Broadcast API Proxy
+  const ytSessionCookieOpts = {
+    httpOnly: true,
+    secure: true,
+    sameSite: 'none' as const,
+    path: '/',
+  };
+
+  const ytStateCookieOpts = {
+    httpOnly: true,
+    secure: true,
+    sameSite: 'none' as const,
+    path: '/auth/callback',
+  };
+
+  app.get('/api/oauth/youtube/status', (req, res) => {
+    const sid = req.cookies?.[YT_SESSION_COOKIE_NAME] as string | undefined;
+    res.json({
+      configured: isYoutubeOAuthConfigured(),
+      redirectUri: getRedirectUri('/auth/callback'),
+      accounts: listSessionYoutubeAccounts(sid),
+    });
+  });
+
+  app.get('/api/oauth/youtube/url', (_req, res) => {
+    if (!isYoutubeOAuthConfigured()) {
+      res.status(503).json({
+        error:
+          'YouTube OAuth is not configured yet. Add YOUTUBE_CLIENT_ID and YOUTUBE_CLIENT_SECRET in Settings > Secrets, or use a manual YouTube stream key.',
+        redirectUri: getRedirectUri('/auth/callback'),
+      });
+      return;
+    }
+
+    const { state, nonce } = createOAuthState();
+    res.cookie(YT_STATE_COOKIE_NAME, nonce, {
+      ...ytStateCookieOpts,
+      maxAge: 10 * 60 * 1000,
+    });
+    res.json({ url: buildYoutubeAuthUrl(state) });
+  });
+
+  app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
+    const errorParam = typeof req.query['error'] === 'string' ? req.query['error'] : undefined;
+    const code = typeof req.query['code'] === 'string' ? req.query['code'] : undefined;
+    const state = typeof req.query['state'] === 'string' ? req.query['state'] : undefined;
+    const stateNonce = req.cookies?.[YT_STATE_COOKIE_NAME] as string | undefined;
+
+    res.clearCookie(YT_STATE_COOKIE_NAME, ytStateCookieOpts);
+
+    if (errorParam || !code || !consumeOAuthState(state, stateNonce)) {
+      res
+        .status(400)
+        .type('html')
+        .send(
+          renderOAuthCallbackHtml(false, {
+            errorMessage: errorParam || 'Invalid or expired OAuth state. Please try connecting again.',
+          })
+        );
+      return;
+    }
+
+    try {
+      const tokens = await exchangeYoutubeCode(code);
+      const profile = await fetchYoutubeChannelProfile(tokens.accessToken);
+      const existingSid = req.cookies?.[YT_SESSION_COOKIE_NAME] as string | undefined;
+      const sessionId = getOrCreateSessionId(existingSid);
+
+      const publicAccount = upsertYoutubeAccountInSession(sessionId, {
+        id: `yt-oauth-${profile.channelId}`,
+        channelId: profile.channelId,
+        channelTitle: profile.channelTitle,
+        channelHandle: profile.channelHandle,
+        avatarUrl: profile.avatarUrl,
+        email: profile.email,
+        accessToken: tokens.accessToken,
+        refreshToken: tokens.refreshToken,
+        tokenExpiresAt: Date.now() + tokens.expiresIn * 1000,
+        connectedAt: Date.now(),
+      });
+
+      res.cookie(YT_SESSION_COOKIE_NAME, sessionId, {
+        ...ytSessionCookieOpts,
+        maxAge: 7 * 24 * 60 * 60 * 1000,
+      });
+      res.status(200).type('html').send(renderOAuthCallbackHtml(true, { account: publicAccount }));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to connect YouTube account.';
+      // Never return 502/503/504 from /auth/callback (proxy warmup interception)
+      res.status(500).type('html').send(renderOAuthCallbackHtml(false, { errorMessage: msg }));
+    }
+  });
+
+  app.delete('/api/oauth/youtube/accounts/:accountId', (req, res) => {
+    if (!isAllowedRequestOrigin(req.headers.origin)) {
+      res.status(403).json({ ok: false, error: 'Forbidden origin' });
+      return;
+    }
+    const sid = req.cookies?.[YT_SESSION_COOKIE_NAME] as string | undefined;
+    const accountId = String(req.params.accountId || '').trim();
+    removeSessionYoutubeAccount(sid, accountId);
+    res.json({ ok: true, accounts: listSessionYoutubeAccounts(sid) });
+  });
+
+  app.get('/api/youtube/accounts/:accountId/broadcasts', async (req, res) => {
+    const sid = req.cookies?.[YT_SESSION_COOKIE_NAME] as string | undefined;
+    const accountId = String(req.params.accountId || '').trim();
+    const account = getSessionYoutubeAccount(sid, accountId);
+    if (!account) {
+      res.status(401).json({
+        ok: false,
+        error: 'YouTube account session not found or expired. Reconnect this account in Settings.',
+      });
+      return;
+    }
+    try {
+      const broadcasts = await listYoutubeBroadcasts(account);
+      res.json({ ok: true, broadcasts });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to load scheduled YouTube broadcasts.',
+      });
+    }
+  });
+
+  app.post('/api/youtube/accounts/:accountId/broadcasts', async (req, res) => {
+    if (!isAllowedRequestOrigin(req.headers.origin)) {
+      res.status(403).json({ ok: false, error: 'Forbidden origin' });
+      return;
+    }
+    const sid = req.cookies?.[YT_SESSION_COOKIE_NAME] as string | undefined;
+    const accountId = String(req.params.accountId || '').trim();
+    const account = getSessionYoutubeAccount(sid, accountId);
+    if (!account) {
+      res.status(401).json({
+        ok: false,
+        error: 'YouTube account session not found or expired. Reconnect this account in Settings.',
+      });
+      return;
+    }
+    const parsed = CreateYoutubeBroadcastSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        ok: false,
+        error: parsed.error.issues[0]?.message || 'Check broadcast title and schedule settings.',
+      });
+      return;
+    }
+    try {
+      const broadcast = await createYoutubeBroadcast(account, parsed.data);
+      res.status(201).json({ ok: true, broadcast });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to create YouTube broadcast.',
+      });
+    }
+  });
+
+  app.post('/api/youtube/accounts/:accountId/resolve-ingest', async (req, res) => {
+    if (!isAllowedRequestOrigin(req.headers.origin)) {
+      res.status(403).json({ ok: false, error: 'Forbidden origin' });
+      return;
+    }
+    const sid = req.cookies?.[YT_SESSION_COOKIE_NAME] as string | undefined;
+    const accountId = String(req.params.accountId || '').trim();
+    const account = getSessionYoutubeAccount(sid, accountId);
+    if (!account) {
+      res.status(401).json({
+        ok: false,
+        error: 'YouTube account session not found or expired. Reconnect this account in Settings.',
+      });
+      return;
+    }
+    const parsed = ResolveYoutubeIngestSchema.safeParse(req.body || {});
+    if (!parsed.success) {
+      res.status(400).json({ ok: false, error: 'Invalid broadcast identifier.' });
+      return;
+    }
+    try {
+      const resolved = await resolveYoutubeBroadcastIngest(account, parsed.data.broadcastId);
+      res.json({ ok: true, ...resolved });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to resolve YouTube stream ingest.',
+      });
+    }
   });
 
   if (!isProd) {

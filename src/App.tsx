@@ -256,11 +256,12 @@ export default function App() {
   const audioEffects = useEffectsStore((s) => s.audio);
   const setAutoLightLift = useEffectsStore((s) => s.setAutoLightLift);
 
-  const rtmpTargets = useRtmpStore((s) => s.targets);
+  const rtmpAccounts = useRtmpStore((s) => s.accounts);
   const rtmpBitrateKbps = useRtmpStore((s) => s.videoBitrateKbps);
   const recordProgramMaster = useRtmpStore((s) => s.recordProgramMaster);
   const isLiveRtmp = useRtmpStore((s) => s.isLive);
   const setRtmpLiveState = useRtmpStore((s) => s.setLiveState);
+  const setRtmpTargetError = useRtmpStore((s) => s.setTargetError);
   const setFfmpegAvailable = useRtmpStore((s) => s.setFfmpegAvailable);
 
   // Governance (Remote Managers & Local MCP Server) + Live Viewer Chat Stores
@@ -1581,10 +1582,14 @@ export default function App() {
     const rtmp = new RtmpBridgeClient({
       onStatusChange: (live, text) => setRtmpLiveState(live, text),
       onFfmpegAvailability: (avail) => setFfmpegAvailable(avail),
-      onTargetError: (_id, msg) => notify(msg),
+      onTargetError: (id, msg) => {
+        if (id) setRtmpTargetError(id, msg);
+        notify(msg);
+      },
     });
     rtmpClientRef.current = rtmp;
     void rtmp.probeBridge();
+    void useRtmpStore.getState().syncYoutubeOAuthAccounts();
 
     // Live Stream Chat Engine (Twitch direct IRC WebSocket + YouTube Live local poller)
     const streamChat = new StreamChatEngine({
@@ -2243,13 +2248,25 @@ export default function App() {
 
   const handleStartRtmp = () => {
     if (!compositorRef.current || !audioBusRef.current || !rtmpClientRef.current) return;
-    compositorRef.current.setActive(true);
-    rtmpClientRef.current.start(
-      compositorRef.current.getStream(),
-      audioBusRef.current.getProgramMasterAudioTrack(),
-      rtmpTargets,
-      rtmpBitrateKbps
-    );
+    setRtmpLiveState(false, 'Resolving armed stream destinations...');
+    void useRtmpStore
+      .getState()
+      .resolveArmedTargetsForBroadcast()
+      .then((resolvedTargets) => {
+        if (!compositorRef.current || !audioBusRef.current || !rtmpClientRef.current) return;
+        compositorRef.current.setActive(true);
+        rtmpClientRef.current.start(
+          compositorRef.current.getStream(),
+          audioBusRef.current.getProgramMasterAudioTrack(),
+          resolvedTargets,
+          rtmpBitrateKbps
+        );
+      })
+      .catch((err) => {
+        const msg = err instanceof Error ? err.message : 'Failed to prepare stream destinations.';
+        setRtmpLiveState(false, msg);
+        notify(msg);
+      });
   };
 
   const handleStopRtmp = () => {
@@ -2842,8 +2859,13 @@ export default function App() {
 
   const hasConfiguredRtmpTargets = useMemo(
     () =>
-      rtmpTargets.some((t) => t.enabled && t.rtmpUrl.trim().length > 0 && t.streamKey.trim().length > 0),
-    [rtmpTargets]
+      rtmpAccounts.some(
+        (acc) =>
+          acc.enabled &&
+          (acc.authMode === 'oauth' ||
+            (acc.rtmpUrl.trim().length > 0 && acc.streamKey.trim().length > 0))
+      ),
+    [rtmpAccounts]
   );
 
   const handleSidebarNavigate = useCallback((nextView: SidebarViewId) => {
