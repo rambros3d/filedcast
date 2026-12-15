@@ -91,7 +91,8 @@ impl IrohSignalNode {
             let parsed: RelayUrl = raw
                 .parse()
                 .map_err(|e| JsValue::from_str(&format!("Invalid Iroh relay URL: {e}")))?;
-            Endpoint::empty_builder().relay_mode(RelayMode::Custom(RelayMap::from_iter([parsed])))
+            Endpoint::builder(presets::N0)
+                .relay_mode(RelayMode::Custom(RelayMap::from_iter([parsed])))
         } else {
             Endpoint::builder(presets::N0)
         };

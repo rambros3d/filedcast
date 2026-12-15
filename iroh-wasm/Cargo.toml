@@ -9,7 +9,7 @@ license = "MIT"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-iroh = { version = "1", default-features = false }
+iroh = { version = "1", default-features = false, features = ["tls-ring"] }
 iroh-tickets = "1"
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
