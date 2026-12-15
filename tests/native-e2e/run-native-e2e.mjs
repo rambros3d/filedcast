@@ -46,44 +46,59 @@ async function evalInDriver(driver, isFedora, fn, ...args) {
 }
 
 async function waitForAppReady(driver, isFedora, label) {
-  await sharedHelpers.waitFor(
-    async () => {
-      try {
-        return await evalInDriver(
-          driver,
-          isFedora,
-          () =>
-            document.readyState === 'complete' &&
-            Boolean(document.querySelector('button')) &&
-            Boolean(window.__TAURI_INTERNALS__?.invoke)
-        );
-      } catch {
-        return false;
-      }
-    },
-    { timeoutMs: 20000, intervalMs: 300, label: `${label} app ready` }
-  );
+  let lastErr = '';
+  try {
+    await sharedHelpers.waitFor(
+      async () => {
+        try {
+          return await evalInDriver(
+            driver,
+            isFedora,
+            () =>
+              document.readyState === 'complete' &&
+              Boolean(document.querySelector('button')) &&
+              Boolean(window.__TAURI_INTERNALS__?.invoke)
+          );
+        } catch (e) {
+          lastErr = e.message;
+          return false;
+        }
+      },
+      { timeoutMs: 20000, intervalMs: 400, label: `${label} app ready` }
+    );
+  } catch (e) {
+    throw new Error(`${e.message} (lastErr=${lastErr})`);
+  }
 }
 
-async function clearWebviewStorage(driver, isFedora, label) {
+async function clearWebviewStorage(driver, isFedora, label, reload = false) {
   await waitForAppReady(driver, isFedora, label);
-  await evalInDriver(driver, isFedora, () => {
+  await evalInDriver(driver, isFedora, (shouldReload) => {
     try {
       sessionStorage.clear();
       localStorage.removeItem('fc_default_role_pref');
     } catch {
       // ignore if origin restricts storage
     }
-    setTimeout(() => location.reload(), 50);
-  });
-  await sleep(1500);
-  await waitForAppReady(driver, isFedora, `${label} after reload`);
+    if (shouldReload) {
+      setTimeout(() => location.reload(), 50);
+    }
+  }, reload);
+  if (reload) {
+    await sleep(1500);
+    await waitForAppReady(driver, isFedora, `${label} after reload`);
+  }
 }
 
 async function becomeHostAndEnterStudio(driver, isFedora, name) {
-  // Switch to host if currently in guest mode
+  // Handle new StartupHomeView if shown
+  await evalInDriver(driver, isFedora, domClickButtonByText, 'Start as Host');
+  await sleep(400);
+  // Switch to host if currently in guest mode in GreenRoom
   await evalInDriver(driver, isFedora, domClickButtonByText, 'Host a meeting');
   await sleep(300);
+  await evalInDriver(driver, isFedora, domClickButtonByText, 'Enable Camera & Microphone');
+  await sleep(600);
   await evalInDriver(driver, isFedora, domSetInputValue, '#fc-display-name', name);
   await evalInDriver(driver, isFedora, domClickButtonByText, 'Enter Studio');
 
@@ -105,9 +120,23 @@ async function becomeHostAndEnterStudio(driver, isFedora, name) {
 }
 
 async function joinAsGuestWithTicket(driver, isFedora, name, ticket) {
+  // Handle new StartupHomeView if shown
+  const onStartup = await evalInDriver(driver, isFedora, () => {
+    const inp = document.querySelector('#startup-guest-input');
+    if (!inp) return false;
+    const form = inp.closest('form');
+    const btn = form?.querySelector('button[type="submit"]');
+    if (btn) btn.click();
+    return true;
+  });
+  if (onStartup) {
+    await sleep(400);
+  }
   // Switch to guest if currently in host mode
   await evalInDriver(driver, isFedora, domClickButtonByText, 'Join as a guest');
   await sleep(300);
+  await evalInDriver(driver, isFedora, domClickButtonByText, 'Enable Camera & Microphone');
+  await sleep(600);
   await evalInDriver(driver, isFedora, domSetInputValue, '#fc-display-name', name);
   await evalInDriver(driver, isFedora, domSetInputValue, '#fc-guest-room-target', ticket);
   await sleep(200);
@@ -120,12 +149,38 @@ async function joinAsGuestWithTicket(driver, isFedora, name, ticket) {
 async function admitAnyPendingKnock(driver, isFedora) {
   return evalInDriver(driver, isFedora, () => {
     const buttons = Array.from(document.querySelectorAll('button'));
-    const admit = buttons.find((b) => (b.textContent || '').trim() === 'Admit');
+    const admit = buttons.find((b) => {
+      const t = (b.textContent || '').trim();
+      return t === 'Admit Guest' || t === 'Admit';
+    });
     if (admit) {
       admit.click();
       return true;
     }
     return false;
+  });
+}
+
+async function inspectVideoElements(driver, isFedora) {
+  return evalInDriver(driver, isFedora, () => {
+    const videos = Array.from(document.querySelectorAll('video:not([data-iroh-receiver])')).map((v) => ({
+      readyState: v.readyState,
+      videoWidth: v.videoWidth,
+      videoHeight: v.videoHeight,
+      paused: v.paused,
+      hasSrcObject: Boolean(v.srcObject),
+    }));
+    const mr = typeof MediaRecorder !== 'undefined';
+    const caps = {
+      mr,
+      vp8opus: mr && MediaRecorder.isTypeSupported('video/webm;codecs=vp8,opus'),
+      vp8: mr && MediaRecorder.isTypeSupported('video/webm;codecs=vp8'),
+      mp4: mr && MediaRecorder.isTypeSupported('video/mp4'),
+      mse: typeof MediaSource !== 'undefined',
+      mseVp8: typeof MediaSource !== 'undefined' && MediaSource.isTypeSupported('video/webm;codecs=vp8,opus'),
+      cap: typeof document.createElement('video').captureStream === 'function',
+    };
+    return { videos, caps };
   });
 }
 
@@ -200,17 +255,23 @@ async function verifyMcpOnHost(driver, isFedora, hostSide) {
     throw new Error(`MCP get_studio_state failed: ${JSON.stringify(stateRes)}`);
   }
   console.log(`PASS [${hostSide}-mcp]: tools=${tools.length}, get_studio_state OK`);
+  try {
+    const txt = stateRes.result?.content?.[0]?.text;
+    return txt ? JSON.parse(txt) : null;
+  } catch {
+    return null;
+  }
 }
 
-async function runScenario({ hostSide, fedora, android }) {
+async function runScenario({ hostSide, fedora, android, isSecondScenario = false }) {
   console.log(`\n=== Running Native-to-Native Scenario: ${hostSide.toUpperCase()} as Host ===`);
   const host = hostSide === 'fedora' ? fedora : android;
   const guest = hostSide === 'fedora' ? android : fedora;
   const hostIsFedora = hostSide === 'fedora';
   const guestIsFedora = !hostIsFedora;
 
-  await clearWebviewStorage(host, hostIsFedora, `${hostSide}-host`);
-  await clearWebviewStorage(guest, guestIsFedora, `${hostSide}-guest`);
+  await clearWebviewStorage(host, hostIsFedora, `${hostSide}-host`, isSecondScenario);
+  await clearWebviewStorage(guest, guestIsFedora, `${hostSide}-guest`, isSecondScenario);
 
   const hostCapsBoot = await getNativeCapsInWebview(host, hostIsFedora);
   const guestCapsBoot = await getNativeCapsInWebview(guest, guestIsFedora);
@@ -226,22 +287,36 @@ async function runScenario({ hostSide, fedora, android }) {
   await joinAsGuestWithTicket(guest, guestIsFedora, `${hostSide === 'fedora' ? 'android' : 'fedora'}-guest`, hostCaps.iroh.ticket);
   console.log('Guest sent knock via Iroh ticket...');
 
-  // Wait for Host to either auto-admit or show Admit button, then confirm connectedPeers >= 1 on both sides
+  // Wait for Host to admit Guest, confirm connectedPeers >= 1 on both sides, AND Guest enters Call view
   const connected = await sharedHelpers.waitFor(
     async () => {
       await admitAnyPendingKnock(host, hostIsFedora);
       const hc = await getNativeCapsInWebview(host, hostIsFedora);
       const gc = await getNativeCapsInWebview(guest, guestIsFedora);
-      if ((hc?.iroh?.connectedPeers ?? 0) >= 1 && (gc?.iroh?.connectedPeers ?? 0) >= 1) {
+      const guestInCall = await evalInDriver(guest, guestIsFedora, () => {
+        const txt = document.body.innerText || '';
+        return !txt.includes('Waiting for Host Approval') && !txt.includes('Studio Lobby Check');
+      });
+      if ((hc?.iroh?.connectedPeers ?? 0) >= 1 && (gc?.iroh?.connectedPeers ?? 0) >= 1 && guestInCall) {
         return { hostPeers: hc.iroh.connectedPeers, guestPeers: gc.iroh.connectedPeers };
       }
       return null;
     },
-    { timeoutMs: 30000, intervalMs: 600, label: `${hostSide}-host bidirectional Iroh connection` }
+    { timeoutMs: 35000, intervalMs: 600, label: `${hostSide}-host bidirectional connection & guest admitted` }
   );
 
-  console.log(`PASS [${hostSide}-host]: connectedPeers host=${connected.hostPeers}, guest=${connected.guestPeers}`);
-  await verifyMcpOnHost(host, hostIsFedora, hostSide);
+  console.log(`PASS [${hostSide}-host]: connectedPeers host=${connected.hostPeers}, guest=${connected.guestPeers}, guest admitted to Call`);
+
+  // Allow media frames to flow for a few seconds, then inspect video/canvas & MCP studio state
+  await sleep(3000);
+  const hostMedia = await inspectVideoElements(host, hostIsFedora);
+  const guestMedia = await inspectVideoElements(guest, guestIsFedora);
+  console.log(
+    `Media [${hostSide}-host]: host=${JSON.stringify(hostMedia)} | guest=${JSON.stringify(guestMedia)}`
+  );
+
+  const studioState = await verifyMcpOnHost(host, hostIsFedora, hostSide);
+  console.log(`Studio MCP [${hostSide}-host]: peers=${studioState?.peers?.length ?? 'n/a'}, sources=${studioState?.sources?.length ?? 'n/a'}`);
   await fedora.screenshot(path.join(ARTIFACTS_DIR, `${hostSide}-host-fedora.png`));
   await android.screenshot(path.join(ARTIFACTS_DIR, `${hostSide}-host-android.png`));
 }
@@ -260,10 +335,10 @@ async function main() {
     await android.start();
 
     if (scenario === 'fedora-host' || scenario === 'all') {
-      await runScenario({ hostSide: 'fedora', fedora, android });
+      await runScenario({ hostSide: 'fedora', fedora, android, isSecondScenario: false });
     }
     if (scenario === 'android-host' || scenario === 'all') {
-      await runScenario({ hostSide: 'android', fedora, android });
+      await runScenario({ hostSide: 'android', fedora, android, isSecondScenario: scenario === 'all' });
     }
 
     console.log('\nAll requested native-to-native scenarios PASSED.');

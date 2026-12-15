@@ -96,6 +96,7 @@ export class IrohLiveTransportAdapter implements MediaTransportAdapter {
   private localTicket: string | null = null;
   private localEndpointId: string | null = null;
   private peers = new Map<string, PeerNode>();
+  private endpointToPeerId = new Map<string, string>();
   private callbacks: IrohLiveCallbacks;
   private mediaBridge = new IrohMediaBridge();
   private programReturnStream: MediaStream | null = null;
@@ -133,10 +134,33 @@ export class IrohLiveTransportAdapter implements MediaTransportAdapter {
       (payload) => {
         if (!payload?.peerId || payload.peerId === this.localPeerId) return;
         const role: PeerRole = payload.role === 'host' ? 'host' : 'guest';
-        const existing = this.peers.get(payload.peerId);
+
+        // Remove any synthetic `iroh-*` placeholder created by connectPeer() for this endpoint/role
+        let placeholder: PeerNode | undefined;
+        const mappedId = payload.endpointId
+          ? this.endpointToPeerId.get(payload.endpointId)
+          : undefined;
+        if (mappedId && mappedId !== payload.peerId && mappedId.startsWith('iroh-')) {
+          placeholder = this.peers.get(mappedId);
+          this.peers.delete(mappedId);
+        } else {
+          for (const [id, p] of this.peers.entries()) {
+            if (id.startsWith('iroh-') && id !== payload.peerId && p.role === role) {
+              placeholder = p;
+              this.peers.delete(id);
+              break;
+            }
+          }
+        }
+        if (payload.endpointId) {
+          this.endpointToPeerId.set(payload.endpointId, payload.peerId);
+        }
+
+        const existing = this.peers.get(payload.peerId) || placeholder;
         const node: PeerNode = existing
           ? {
               ...existing,
+              peerId: payload.peerId,
               displayName: payload.displayName || existing.displayName,
               role,
               connectionState: 'connected',
@@ -462,6 +486,17 @@ export class IrohLiveTransportAdapter implements MediaTransportAdapter {
 
     if (!res?.connected) {
       throw new Error(res?.error || 'Native Iroh QUIC endpoint could not reach peer.');
+    }
+
+    if (res.peerNodeId) {
+      const realPeerId = this.endpointToPeerId.get(res.peerNodeId);
+      if (realPeerId && this.peers.has(realPeerId)) {
+        // `iroh:peer-connected` already registered the real peerId — no placeholder needed.
+        this.emitPeers();
+        this.ensureMediaPublishingActive();
+        return;
+      }
+      this.endpointToPeerId.set(res.peerNodeId, peerId || `iroh-${res.peerNodeId.slice(-10)}`);
     }
 
     const resolvedPeerId = peerId || res.peerNodeId || `iroh-${Date.now()}`;

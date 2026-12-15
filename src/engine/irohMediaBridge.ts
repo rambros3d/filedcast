@@ -215,6 +215,17 @@ export class IrohMediaBridge {
     video.muted = true;
     video.playsInline = true;
     video.autoplay = true;
+    video.setAttribute('data-iroh-receiver', key);
+    video.style.position = 'fixed';
+    video.style.width = '1px';
+    video.style.height = '1px';
+    video.style.opacity = '0';
+    video.style.pointerEvents = 'none';
+    video.style.left = '-9999px';
+    video.style.top = '-9999px';
+    if (document.body) {
+      document.body.appendChild(video);
+    }
     video.src = objectUrl;
 
     const handle: ReceiverHandle = {
@@ -246,18 +257,20 @@ export class IrohMediaBridge {
       }
     });
 
-    video.onplaying = () => {
+    const emitStream = () => {
       if (handle.disposed || handle.streamEmitted) return;
       const capturable = video as HTMLVideoElement & {
         captureStream?: () => MediaStream;
         mozCaptureStream?: () => MediaStream;
       };
       const stream = capturable.captureStream?.() ?? capturable.mozCaptureStream?.() ?? null;
-      if (stream) {
+      if (stream && stream.getTracks().length > 0) {
         handle.streamEmitted = true;
         handle.onStreamReady(stream);
       }
     };
+    video.onplaying = emitStream;
+    video.oncanplay = emitStream;
 
     void video.play().catch(() => {});
     return handle;
@@ -303,6 +316,7 @@ export class IrohMediaBridge {
       existing.video.pause();
       existing.video.removeAttribute('src');
       existing.video.load();
+      existing.video.remove();
     } catch {
       // ignore
     }

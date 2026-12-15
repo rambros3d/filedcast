@@ -62,6 +62,7 @@ export class FedoraTauriDriver {
       throw new Error(`Failed to create tauri-driver session: ${JSON.stringify(json)}`);
     }
     this.sessionId = json.value.sessionId;
+    await sleep(3000);
   }
 
   async eval(fnBodyOrExpr, args = []) {
@@ -69,16 +70,23 @@ export class FedoraTauriDriver {
       typeof fnBodyOrExpr === 'function'
         ? `return (${fnBodyOrExpr.toString()}).apply(null, arguments);`
         : fnBodyOrExpr;
-    const res = await fetch(`${this.baseUrl}/session/${this.sessionId}/execute/sync`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ script, args }),
-    });
-    const json = await res.json();
-    if (!res.ok || json.value?.error) {
-      throw new Error(`Fedora eval failed: ${JSON.stringify(json)}`);
+    const controller = new AbortController();
+    const t = setTimeout(() => controller.abort(), 20000);
+    try {
+      const res = await fetch(`${this.baseUrl}/session/${this.sessionId}/execute/sync`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ script, args }),
+        signal: controller.signal,
+      });
+      const json = await res.json();
+      if (!res.ok || json.value?.error) {
+        throw new Error(`Fedora eval failed: ${JSON.stringify(json)}`);
+      }
+      return json.value;
+    } finally {
+      clearTimeout(t);
     }
-    return json.value;
   }
 
   async evalAsync(asyncFnBody, args = []) {
@@ -89,16 +97,23 @@ export class FedoraTauriDriver {
         .then((val) => done({ ok: true, value: val }))
         .catch((err) => done({ ok: false, error: String(err && err.stack ? err.stack : err) }));
     `;
-    const res = await fetch(`${this.baseUrl}/session/${this.sessionId}/execute/async`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ script, args }),
-    });
-    const json = await res.json();
-    if (!res.ok || !json.value?.ok) {
-      throw new Error(`Fedora evalAsync failed: ${JSON.stringify(json)}`);
+    const controller = new AbortController();
+    const t = setTimeout(() => controller.abort(), 20000);
+    try {
+      const res = await fetch(`${this.baseUrl}/session/${this.sessionId}/execute/async`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ script, args }),
+        signal: controller.signal,
+      });
+      const json = await res.json();
+      if (!res.ok || !json.value?.ok) {
+        throw new Error(`Fedora evalAsync failed: ${JSON.stringify(json)}`);
+      }
+      return json.value.value;
+    } finally {
+      clearTimeout(t);
     }
-    return json.value.value;
   }
 
   async screenshot(outPath) {
@@ -132,7 +147,13 @@ export class FedoraTauriDriver {
       this.sessionId = null;
     }
     if (this.driverProc) {
-      this.driverProc.kill('SIGKILL');
+      this.driverProc.kill('SIGTERM');
+      await sleep(300);
+      try {
+        this.driverProc.kill('SIGKILL');
+      } catch {
+        // already exited
+      }
       this.driverProc = null;
     }
   }
