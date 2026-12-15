@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   Home,
   Layers,
+  Monitor,
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
@@ -13,7 +14,7 @@ import {
   UserPlus,
   Users,
 } from 'lucide-react';
-import type { PeerRole } from '../core/types';
+import type { PeerRole, ThemeMode } from '../core/types';
 import { getInitials } from '../stores/useAccountStore';
 
 export type SidebarViewId =
@@ -37,8 +38,8 @@ interface AppSidebarProps {
   knocksCount: number;
   activeSourcesCount: number;
   isLiveOrRecording: boolean;
-  darkMode: boolean;
-  onToggleTheme: () => void;
+  themeMode: ThemeMode;
+  onCycleTheme: () => void;
   onOpenConnectModal: () => void;
   accountName: string;
   accountProfilePic: string | null;
@@ -66,8 +67,8 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
   knocksCount,
   activeSourcesCount,
   isLiveOrRecording,
-  darkMode,
-  onToggleTheme,
+  themeMode,
+  onCycleTheme,
   onOpenConnectModal,
   accountName,
   accountProfilePic,
@@ -88,20 +89,15 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
     },
   ];
 
+  // Reordered active session navigation:
+  // Host / Co-Director: Calls -> People -> Sources -> Studio
+  // Guest: Calls -> People
   const meetingItems: NavItemConfig[] = canAccessStudio
     ? [
         {
-          id: 'studio',
-          label: 'Studio',
-          meta: isLiveOrRecording ? 'LIVE' : undefined,
-          alert: isLiveOrRecording,
-          icon: <Radio className="w-[18px] h-[18px] shrink-0" />,
-        },
-        {
-          id: 'sources',
-          label: 'Sources',
-          meta: activeSourcesCount > 0 ? String(activeSourcesCount) : undefined,
-          icon: <Layers className="w-[18px] h-[18px] shrink-0" />,
+          id: 'call',
+          label: 'Calls',
+          icon: <PhoneCall className="w-[18px] h-[18px] shrink-0" />,
         },
         {
           id: 'people',
@@ -115,8 +111,54 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
           alert: knocksCount > 0,
           icon: <Users className="w-[18px] h-[18px] shrink-0" />,
         },
+        {
+          id: 'sources',
+          label: 'Sources',
+          meta: activeSourcesCount > 0 ? String(activeSourcesCount) : undefined,
+          icon: <Layers className="w-[18px] h-[18px] shrink-0" />,
+        },
+        {
+          id: 'studio',
+          label: 'Studio',
+          meta: isLiveOrRecording ? 'LIVE' : undefined,
+          alert: isLiveOrRecording,
+          icon: <Radio className="w-[18px] h-[18px] shrink-0" />,
+        },
       ]
-    : [{ id: 'call', label: 'Call', icon: <PhoneCall className="w-[18px] h-[18px] shrink-0" /> }];
+    : [
+        {
+          id: 'call',
+          label: 'Calls',
+          icon: <PhoneCall className="w-[18px] h-[18px] shrink-0" />,
+        },
+        {
+          id: 'people',
+          label: 'People',
+          meta: peopleCount > 0 ? String(peopleCount) : undefined,
+          icon: <Users className="w-[18px] h-[18px] shrink-0" />,
+        },
+      ];
+
+  const themeLabel =
+    themeMode === 'system'
+      ? 'System Theme'
+      : themeMode === 'light'
+        ? 'Light Mode'
+        : 'Dark Mode';
+  const nextThemeHint =
+    themeMode === 'system'
+      ? 'Theme: System (click for Light)'
+      : themeMode === 'light'
+        ? 'Theme: Light (click for Dark)'
+        : 'Theme: Dark (click for System)';
+  const themeIcon =
+    themeMode === 'system' ? (
+      <Monitor className="w-4 h-4 shrink-0" />
+    ) : themeMode === 'light' ? (
+      <Sun className="w-4 h-4 shrink-0" />
+    ) : (
+      <Moon className="w-4 h-4 shrink-0" />
+    );
 
   const systemItems: NavItemConfig[] = [
     {
@@ -313,19 +355,15 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
 
           <button
             type="button"
-            onClick={onToggleTheme}
-            title={darkMode ? 'Switch to light mode' : 'Switch to dark mode'}
-            aria-label={darkMode ? 'Switch to light mode' : 'Switch to dark mode'}
+            onClick={onCycleTheme}
+            title={nextThemeHint}
+            aria-label={nextThemeHint}
             className={`w-full h-9 rounded-md flex items-center text-xs font-medium text-slate-600 dark:text-[#8B95A5] hover:bg-slate-50 dark:hover:bg-[#171B22] hover:text-slate-900 dark:hover:text-[#F2F4F8] transition-colors whitespace-nowrap cursor-pointer ${
               collapsed ? 'justify-center px-0' : 'px-3 gap-2.5'
             }`}
           >
-            {darkMode ? (
-              <Sun className="w-4 h-4 shrink-0" />
-            ) : (
-              <Moon className="w-4 h-4 shrink-0" />
-            )}
-            {!collapsed && <span>{darkMode ? 'Light Mode' : 'Dark Mode'}</span>}
+            {themeIcon}
+            {!collapsed && <span>{themeLabel}</span>}
           </button>
         </div>
       </aside>
@@ -362,14 +400,25 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
           })}
         </nav>
 
-        <button
-          type="button"
-          onClick={onOpenConnectModal}
-          aria-label={primaryActionLabel}
-          className="w-9 h-9 rounded-md flex items-center justify-center bg-slate-900 dark:bg-[#F2F4F8] text-white dark:text-[#0E1013] shrink-0 cursor-pointer"
-        >
-          <UserPlus className="w-4 h-4" />
-        </button>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={onCycleTheme}
+            title={nextThemeHint}
+            aria-label={nextThemeHint}
+            className="w-9 h-9 rounded-md flex items-center justify-center border border-slate-200 dark:border-[#262B34] text-slate-600 dark:text-[#8B95A5] shrink-0 cursor-pointer"
+          >
+            {themeIcon}
+          </button>
+          <button
+            type="button"
+            onClick={onOpenConnectModal}
+            aria-label={primaryActionLabel}
+            className="w-9 h-9 rounded-md flex items-center justify-center bg-slate-900 dark:bg-[#F2F4F8] text-white dark:text-[#0E1013] shrink-0 cursor-pointer"
+          >
+            <UserPlus className="w-4 h-4" />
+          </button>
+        </div>
       </header>
     </>
   );

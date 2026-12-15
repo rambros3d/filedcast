@@ -22,6 +22,22 @@ export type MediaProtocol = 'webrtc' | 'iroh-live';
 
 export type RuntimeMode = 'web' | 'tauri-native';
 
+export type ThemeMode = 'system' | 'light' | 'dark';
+
+export type RoomCallMode = 'meeting' | 'streaming';
+
+export interface RoomRosterEntry {
+  peerId: string;
+  displayName: string;
+  role: PeerRole;
+  isManager?: boolean;
+  micMuted: boolean;
+  cameraOff: boolean;
+  cameraCount: number;
+  screenCount: number;
+  protocol?: MediaProtocol;
+}
+
 export type PipCorner = 'br' | 'bl' | 'tr' | 'tl';
 
 export type SlateKind = 'starting-soon' | 'brb' | 'ending';
@@ -775,4 +791,13 @@ export type StudioCommand =
       ok: boolean;
       summary: string;
       error?: string;
+    }
+  | {
+      type: 'room:call_mode';
+      mode: RoomCallMode;
+      hostName: string;
+    }
+  | {
+      type: 'room:roster';
+      participants: RoomRosterEntry[];
     };

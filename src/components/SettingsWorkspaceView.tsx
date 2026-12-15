@@ -40,6 +40,7 @@ interface SettingsWorkspaceViewProps {
   onToggleEmbeddedLanServer: (enabled: boolean, port: number) => Promise<void>;
   onApplySignalingUrl: (url: string) => void;
   onBackToSession: () => void;
+  backLabel?: string;
   onNotify: (msg: string) => void;
 }
 
@@ -53,7 +54,7 @@ interface SettingsCategoryItem {
 }
 
 export const SettingsWorkspaceView: React.FC<SettingsWorkspaceViewProps> = ({
-  role,
+  role: _role,
   canAccessStudio,
   initialCategory = 'account',
   vaultRefreshToken,
@@ -68,21 +69,14 @@ export const SettingsWorkspaceView: React.FC<SettingsWorkspaceViewProps> = ({
   onToggleEmbeddedLanServer,
   onApplySignalingUrl,
   onBackToSession,
+  backLabel,
   onNotify,
 }) => {
-  const isHost = role === 'host';
   const [category, setCategory] = useState<SettingsCategory>(initialCategory);
 
   useEffect(() => {
     setCategory(initialCategory);
   }, [initialCategory]);
-
-  // Guard host-only tabs if user switches to Guest role
-  useEffect(() => {
-    if (!isHost && (category === 'stream' || category === 'mcp')) {
-      setCategory('account');
-    }
-  }, [isHost, category]);
 
   const isLiveRtmp = useRtmpStore((s) => s.isLive);
   const mcpEnabled = useGovernanceStore((s) => s.mcpEnabled);
@@ -137,7 +131,7 @@ export const SettingsWorkspaceView: React.FC<SettingsWorkspaceViewProps> = ({
     ? irohTicket || irohStatus?.ticket || ''
     : irohSignalStatus.ticket || '';
 
-  const allCategories: SettingsCategoryItem[] = [
+  const categories: SettingsCategoryItem[] = [
     {
       id: 'account',
       label: 'Account',
@@ -155,7 +149,6 @@ export const SettingsWorkspaceView: React.FC<SettingsWorkspaceViewProps> = ({
       label: 'Stream Keys',
       subtitle: 'Accounts, channels & bitrate',
       icon: <Radio className="w-4 h-4 shrink-0" />,
-      hostOnly: true,
       activeDot: isLiveRtmp,
     },
     {
@@ -163,7 +156,6 @@ export const SettingsWorkspaceView: React.FC<SettingsWorkspaceViewProps> = ({
       label: 'MCP Automation',
       subtitle: 'Local agents & Co-Director',
       icon: <Bot className="w-4 h-4 shrink-0" />,
-      hostOnly: true,
       activeDot: mcpEnabled,
     },
     {
@@ -173,7 +165,6 @@ export const SettingsWorkspaceView: React.FC<SettingsWorkspaceViewProps> = ({
       icon: <Globe className="w-4 h-4 shrink-0" />,
     },
   ];
-  const categories = allCategories.filter((item) => isHost || !item.hostOnly);
 
   const activeCategoryMeta = categories.find((c) => c.id === category) || categories[0];
 
@@ -321,7 +312,7 @@ export const SettingsWorkspaceView: React.FC<SettingsWorkspaceViewProps> = ({
             className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 rounded-md border border-slate-200 dark:border-[#262B34] bg-slate-50 dark:bg-[#191D24] text-xs font-medium text-slate-800 dark:text-[#F2F4F8] hover:border-slate-300 dark:hover:border-[#394150] transition-colors whitespace-nowrap cursor-pointer"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
-            <span>{canAccessStudio ? 'Back to Studio' : 'Back to Call'}</span>
+            <span>Back to {backLabel || (canAccessStudio ? 'Calls' : 'Calls')}</span>
           </button>
         </div>
       </aside>
@@ -353,7 +344,7 @@ export const SettingsWorkspaceView: React.FC<SettingsWorkspaceViewProps> = ({
               className="lg:hidden inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-slate-200 dark:border-[#262B34] bg-white dark:bg-[#14171C] text-xs font-medium text-slate-800 dark:text-[#F2F4F8] whitespace-nowrap cursor-pointer"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
-              <span>{canAccessStudio ? 'Studio' : 'Call'}</span>
+              <span>{backLabel || 'Calls'}</span>
             </button>
           </div>
 
@@ -370,8 +361,8 @@ export const SettingsWorkspaceView: React.FC<SettingsWorkspaceViewProps> = ({
             />
           )}
 
-          {/* SECTION 2: STREAM KEYS (HOST ONLY) */}
-          {category === 'stream' && isHost && (
+          {/* SECTION 2: STREAM KEYS */}
+          {category === 'stream' && (
             <div className="rounded-xl border border-slate-200 dark:border-[#262B34] bg-white dark:bg-[#14171C] p-6">
               <RtmpPanel
                 onStartStream={onStartRtmp}
@@ -381,8 +372,8 @@ export const SettingsWorkspaceView: React.FC<SettingsWorkspaceViewProps> = ({
             </div>
           )}
 
-          {/* SECTION 3: MCP AUTOMATION (HOST ONLY) */}
-          {category === 'mcp' && isHost && (
+          {/* SECTION 3: MCP AUTOMATION */}
+          {category === 'mcp' && (
             <div className="rounded-xl border border-slate-200 dark:border-[#262B34] bg-white dark:bg-[#14171C] p-6">
               <AutomationMcpPanel />
             </div>

@@ -635,14 +635,14 @@ export const GreenRoomView: React.FC<GreenRoomViewProps> = ({
                 </button>
               </div>
 
-              {/* Right: Single Primary Enter Studio / Join Studio CTA */}
+              {/* Right: Single Primary Enter Call / Join Call CTA */}
               {role === 'host' ? (
                 <button
                   type="button"
                   onClick={onEnterStudio}
                   className="inline-flex items-center justify-center gap-2 h-10 px-5 text-sm font-semibold text-white bg-[#E11D48] hover:bg-[#BE123C] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
-                  <span>Enter Studio</span>
+                  <span>Enter Call</span>
                   <ArrowRight className="w-4 h-4" />
                 </button>
               ) : (

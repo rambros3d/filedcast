@@ -133,6 +133,29 @@ export const StudioCommandSchema = z.discriminatedUnion('type', [
     ok: z.boolean(),
     error: z.string().optional(),
   }),
+  z.object({
+    type: z.literal('room:call_mode'),
+    mode: z.enum(['meeting', 'streaming']),
+    hostName: z.string().max(64),
+  }),
+  z.object({
+    type: z.literal('room:roster'),
+    participants: z
+      .array(
+        z.object({
+          peerId: z.string().min(1).max(80),
+          displayName: z.string().min(1).max(64),
+          role: z.enum(['host', 'guest']),
+          isManager: z.boolean().optional(),
+          micMuted: z.boolean(),
+          cameraOff: z.boolean(),
+          cameraCount: z.number().int().min(0).max(8),
+          screenCount: z.number().int().min(0).max(8),
+          protocol: z.enum(['webrtc', 'iroh-live']).optional(),
+        })
+      )
+      .max(32),
+  }),
 ]);
 
 export function parseStudioCommand(raw: string): StudioCommand | null {

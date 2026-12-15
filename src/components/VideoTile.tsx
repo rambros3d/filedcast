@@ -17,6 +17,8 @@ interface VideoTileProps {
   connectionLabel?: string;
   syncSummary?: string;
   featured?: boolean;
+  mutePlayback?: boolean;
+  avatarUrl?: string | null;
 }
 
 export const VideoTile: React.FC<VideoTileProps> = ({
@@ -34,6 +36,8 @@ export const VideoTile: React.FC<VideoTileProps> = ({
   connectionLabel,
   syncSummary,
   featured = false,
+  mutePlayback = false,
+  avatarUrl = null,
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const hasLiveVideo = Boolean(
@@ -75,7 +79,7 @@ export const VideoTile: React.FC<VideoTileProps> = ({
         ref={videoRef}
         autoPlay
         playsInline
-        muted={isLocal || isScreen}
+        muted={isLocal || isScreen || mutePlayback}
         className={`w-full h-full ${isScreen ? 'object-contain bg-[#0A0C0F]' : 'object-cover'} ${
           isLocal && !isScreen ? 'scale-x-[-1]' : ''
         } ${hasLiveVideo ? 'opacity-100' : 'opacity-0'}`}
@@ -84,8 +88,19 @@ export const VideoTile: React.FC<VideoTileProps> = ({
       {/* Camera-Off / Audio-Only Fallback Surface */}
       {!hasLiveVideo && (
         <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-[#14171D] text-[#F2F4F8] p-6">
-          <div className="w-16 h-16 rounded-full border border-[#2C3340] bg-[#1C2027] flex items-center justify-center font-display text-xl font-semibold tracking-tight text-[#F2F4F8]">
-            {isScreen ? <Monitor className="w-7 h-7 text-[#8B95A5]" /> : initials}
+          <div className="w-16 h-16 rounded-full border border-[#2C3340] bg-[#1C2027] overflow-hidden flex items-center justify-center font-display text-xl font-semibold tracking-tight text-[#F2F4F8]">
+            {isScreen ? (
+              <Monitor className="w-7 h-7 text-[#8B95A5]" />
+            ) : avatarUrl ? (
+              <img
+                src={avatarUrl}
+                alt={`${name} avatar`}
+                referrerPolicy="no-referrer"
+                className="w-full h-full object-cover"
+              />
+            ) : (
+              initials
+            )}
           </div>
           <div className="text-center">
             <p className="text-sm font-medium text-[#F2F4F8]">{name}</p>

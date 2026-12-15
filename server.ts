@@ -840,6 +840,9 @@ async function startServer() {
       wssMcp.handleUpgrade(request, socket, head, (ws) => {
         wssMcp.emit('connection', ws, request);
       });
+    } else if (!isProd && url.startsWith('/__vite_hmr')) {
+      // Handled by Vite's attached WebSocket upgrade listener
+      return;
     } else {
       socket.destroy();
     }
@@ -1189,7 +1192,13 @@ async function startServer() {
 
   if (!isProd) {
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        ws: {
+          server,
+          path: '/__vite_hmr',
+        },
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);

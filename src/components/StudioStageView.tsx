@@ -43,6 +43,7 @@ import type {
   PeerRole,
   QualityPresetId,
   RecordingState,
+  RoomCallMode,
   SoundPad,
   StreamChatMessage,
   StreamChatPlatform,
@@ -122,6 +123,8 @@ interface StudioStageViewProps {
   onOpenConnectModal: () => void;
   onDisconnectPeer: (peerId: string) => void;
   onOpenSettings: (category?: SettingsCategory) => void;
+  callMode?: RoomCallMode;
+  onChangeCallMode?: (mode: RoomCallMode) => void;
 }
 
 const MARKER_CATEGORIES: MarkerCategory[] = ['Highlight', 'Cut', 'Chapter', 'Note'];
@@ -182,6 +185,8 @@ export const StudioStageView: React.FC<StudioStageViewProps> = ({
   onOpenConnectModal,
   onDisconnectPeer,
   onOpenSettings,
+  callMode = 'meeting',
+  onChangeCallMode,
 }) => {
   const [panelOpen, setPanelOpen] = useState(true);
   const [consoleTab, setConsoleTab] = useState<ConsoleTab>('chat');
@@ -364,23 +369,57 @@ export const StudioStageView: React.FC<StudioStageViewProps> = ({
                 )}
               </div>
 
-              <button
-                type="button"
-                onClick={() => setPanelOpen((v) => !v)}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-slate-200 dark:border-[#262B34] bg-white dark:bg-[#16191E] text-xs font-medium text-slate-700 dark:text-[#CBD5E1] hover:border-slate-300 dark:hover:border-[#394150] whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                {panelOpen ? (
-                  <>
-                    <PanelRightClose className="w-3.5 h-3.5" />
-                    <span className="hidden sm:inline">Hide Panel</span>
-                  </>
-                ) : (
-                  <>
-                    <PanelRightOpen className="w-3.5 h-3.5" />
-                    <span className="hidden sm:inline">Show Panel</span>
-                  </>
+              <div className="flex items-center gap-2 shrink-0">
+                {role === 'host' && onChangeCallMode && (
+                  <div
+                    role="group"
+                    aria-label="Participant call view mode"
+                    className="hidden sm:inline-flex items-center gap-0.5 p-0.5 rounded-md bg-slate-100 dark:bg-[#0E1013] border border-slate-200 dark:border-[#262B34]"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => onChangeCallMode('meeting')}
+                      className={`px-2 py-1 text-[11px] font-medium rounded transition-colors whitespace-nowrap cursor-pointer ${
+                        callMode === 'meeting'
+                          ? 'bg-white dark:bg-[#1E232B] text-slate-900 dark:text-[#F2F4F8]'
+                          : 'text-slate-600 dark:text-[#8B95A5] hover:text-slate-900 dark:hover:text-white'
+                      }`}
+                    >
+                      Meeting View
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onChangeCallMode('streaming')}
+                      title="Save bandwidth by pausing remote return video to participants"
+                      className={`px-2 py-1 text-[11px] font-medium rounded transition-colors whitespace-nowrap cursor-pointer ${
+                        callMode === 'streaming'
+                          ? 'bg-[#E11D48] text-white'
+                          : 'text-slate-600 dark:text-[#8B95A5] hover:text-slate-900 dark:hover:text-white'
+                      }`}
+                    >
+                      Streaming Only
+                    </button>
+                  </div>
                 )}
-              </button>
+
+                <button
+                  type="button"
+                  onClick={() => setPanelOpen((v) => !v)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-slate-200 dark:border-[#262B34] bg-white dark:bg-[#16191E] text-xs font-medium text-slate-700 dark:text-[#CBD5E1] hover:border-slate-300 dark:hover:border-[#394150] whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {panelOpen ? (
+                    <>
+                      <PanelRightClose className="w-3.5 h-3.5" />
+                      <span className="hidden sm:inline">Hide Panel</span>
+                    </>
+                  ) : (
+                    <>
+                      <PanelRightOpen className="w-3.5 h-3.5" />
+                      <span className="hidden sm:inline">Show Panel</span>
+                    </>
+                  )}
+                </button>
+              </div>
             </div>
 
             {/* Synchronized 3-2-1 Countdown Overlay Bar */}

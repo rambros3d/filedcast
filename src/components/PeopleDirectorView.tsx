@@ -21,6 +21,8 @@ import {
   Presentation,
   ListChecks,
   Lock,
+  VolumeX,
+  DoorOpen,
 } from 'lucide-react';
 import { formatBitrate } from '../core/timebase';
 import type {
@@ -30,6 +32,7 @@ import type {
   KnockRequest,
   MediaSourceItem,
   PeerNode,
+  RoomRosterEntry,
 } from '../core/types';
 import { useBroadcastStore } from '../stores/useBroadcastStore';
 import { useDirectorStore } from '../stores/useDirectorStore';
@@ -51,6 +54,11 @@ interface PeopleDirectorViewProps {
   onSetPeerManager?: (peerId: string, isManager: boolean) => void;
   onOpenInviteModal: () => void;
   isManagerMode?: boolean;
+  isGuestReadOnly?: boolean;
+  localPeerId?: string;
+  localDisplayName?: string;
+  localCameraOff?: boolean;
+  roomRoster?: RoomRosterEntry[];
   managerPermissions?: DirectorPermissions;
   remoteDirectorSnapshot?: DirectorStateSnapshot | null;
   onDispatchDirectorAction?: (action: DirectorActionPayload) => void;
@@ -176,6 +184,11 @@ export const PeopleDirectorView: React.FC<PeopleDirectorViewProps> = ({
   onSetPeerManager,
   onOpenInviteModal,
   isManagerMode = false,
+  isGuestReadOnly = false,
+  localPeerId = '',
+  localDisplayName = 'You',
+  localCameraOff = false,
+  roomRoster = [],
   managerPermissions,
   remoteDirectorSnapshot,
   onDispatchDirectorAction,
@@ -222,6 +235,275 @@ export const PeopleDirectorView: React.FC<PeopleDirectorViewProps> = ({
 
   const guestSourceCount = allSources.filter((s) => !s.isLocal).length;
   const localSourceCount = allSources.filter((s) => s.isLocal).length;
+
+  // --- REGULAR GUEST READ-ONLY PEOPLE ROSTER WITH LOCAL LISTENING VOLUME ---
+  if (isGuestReadOnly) {
+    const localCameras = allSources.filter((s) => s.isLocal && s.kind === 'camera').length;
+    const localScreens = allSources.filter((s) => s.isLocal && s.kind === 'screen').length;
+
+    const effectiveRoster: RoomRosterEntry[] =
+      roomRoster.length > 0
+        ? roomRoster
+        : [
+            {
+              peerId: localPeerId || 'local',
+              displayName: localDisplayName || 'You',
+              role: 'guest',
+              micMuted,
+              cameraOff: localCameraOff,
+              cameraCount: localCameras,
+              screenCount: localScreens,
+            },
+            ...peers.map((p) => ({
+              peerId: p.peerId,
+              displayName: p.displayName,
+              role: p.role,
+              micMuted: Boolean(p.micMuted),
+              cameraOff: Boolean(p.cameraOff),
+              cameraCount: p.sources.filter((s) => s.kind === 'camera').length,
+              screenCount: p.sources.filter((s) => s.kind === 'screen').length,
+              protocol: p.protocol,
+            })),
+          ];
+
+    const hostPeer = peers.find((p) => p.role === 'host') || peers[0] || null;
+    const connectedAudioPeers = peers.filter((p) => p.connectionState === 'connected');
+
+    return (
+      <div className="max-w-5xl mx-auto px-6 py-7 space-y-6">
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-5 border-b border-slate-200 dark:border-[#262B34]">
+          <div>
+            <p className="text-xs font-mono tabular-nums text-slate-500 dark:text-[#8B95A5] mb-1">
+              Participant Roster · {effectiveRoster.length}{' '}
+              {effectiveRoster.length === 1 ? 'Person' : 'People'}
+              {hostPeer ? ` · Connected to ${hostPeer.displayName}` : ' · Not connected'}
+            </p>
+            <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-[#F2F4F8]">
+              People
+            </h1>
+          </div>
+
+          {!hostPeer && (
+            <button
+              type="button"
+              onClick={onOpenInviteModal}
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-md bg-[#E11D48] hover:bg-[#BE123C] text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <DoorOpen className="w-3.5 h-3.5" />
+              <span>Join a Room</span>
+            </button>
+          )}
+        </div>
+
+        {/* Local Listening Volume Controls (Headphones Only) */}
+        {connectedAudioPeers.length > 0 && (
+          <section
+            aria-label="Local listening volume controls"
+            className="rounded-xl border border-slate-200 dark:border-[#262B34] bg-white dark:bg-[#14171C] p-5 space-y-4"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-[#F2F4F8]">
+                  Local Listening Audio
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-[#8B95A5] mt-0.5">
+                  Adjust room audio level in your own headphones. Other participants are never affected.
+                </p>
+              </div>
+              <span className="text-[11px] font-mono text-slate-500 dark:text-[#8B95A5]">
+                Mix-Minus Return
+              </span>
+            </div>
+
+            <div className="divide-y divide-slate-100 dark:divide-[#262B34]">
+              {connectedAudioPeers.map((peer) => {
+                const isLocallyMuted = Boolean(mutedPeerIds[peer.peerId]);
+                const vol = peerVolumes[peer.peerId] ?? 1;
+                const volPct = Math.round(vol * 100);
+                return (
+                  <div
+                    key={peer.peerId}
+                    className="py-3 first:pt-0 last:pb-0 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-slate-900 dark:text-[#F2F4F8] truncate">
+                        {peer.displayName} ({peer.role === 'host' ? 'Room Audio' : 'Peer'})
+                      </p>
+                      <p className="text-[11px] font-mono text-slate-500 dark:text-[#8B95A5]">
+                        {peer.protocol === 'iroh-live' ? 'Iroh QUIC' : 'WebRTC'}
+                      </p>
+                    </div>
+
+                    <div className="flex items-center gap-3 sm:w-72 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => togglePeerMuted(peer.peerId)}
+                        title={
+                          isLocallyMuted
+                            ? `Unmute ${peer.displayName} locally`
+                            : `Mute ${peer.displayName} in your headphones`
+                        }
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-xs font-medium whitespace-nowrap cursor-pointer ${
+                          isLocallyMuted
+                            ? 'border-[#E11D48] bg-[#E11D48] text-white'
+                            : 'border-slate-200 dark:border-[#2C3340] bg-slate-50 dark:bg-[#1C2027] text-slate-800 dark:text-[#F2F4F8]'
+                        }`}
+                      >
+                        {isLocallyMuted ? (
+                          <VolumeX className="w-3.5 h-3.5" />
+                        ) : (
+                          <Volume2 className="w-3.5 h-3.5" />
+                        )}
+                        <span>{isLocallyMuted ? 'Muted' : 'Audio'}</span>
+                      </button>
+
+                      <input
+                        type="range"
+                        min={0}
+                        max={200}
+                        step={5}
+                        value={volPct}
+                        aria-label={`Local listening volume for ${peer.displayName}`}
+                        onChange={(e) => setPeerVolume(peer.peerId, Number(e.target.value) / 100)}
+                        className="flex-1 h-1.5 accent-[#E11D48] cursor-pointer"
+                      />
+
+                      <span className="w-11 text-right text-xs font-mono tabular-nums text-slate-600 dark:text-[#94A3B8]">
+                        {isLocallyMuted ? '0%' : `${volPct}%`}
+                      </span>
+
+                      {volPct !== 100 && (
+                        <button
+                          type="button"
+                          onClick={() => setPeerVolume(peer.peerId, 1)}
+                          title="Reset volume to 100%"
+                          aria-label="Reset local volume to 100%"
+                          className="text-slate-400 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        )}
+
+        {/* Read-Only Session Roster */}
+        <section aria-label="Session participants" className="space-y-3">
+          <h2 className="text-sm font-semibold text-slate-900 dark:text-[#F2F4F8]">
+            In This Call ({effectiveRoster.length})
+          </h2>
+
+          <div className="rounded-xl border border-slate-200 dark:border-[#262B34] bg-white dark:bg-[#14171C] divide-y divide-slate-100 dark:divide-[#262B34] overflow-hidden">
+            {effectiveRoster.map((person) => {
+              const isMe = person.peerId === localPeerId || person.peerId === 'local';
+              const initials =
+                person.displayName
+                  .split(/\s+/)
+                  .filter(Boolean)
+                  .slice(0, 2)
+                  .map((w) => w[0]?.toUpperCase() || '')
+                  .join('') || '?';
+              const roleText =
+                person.role === 'host'
+                  ? 'Host'
+                  : person.isManager
+                    ? 'Manager'
+                    : 'Guest';
+              const isMutedNow = isMe ? micMuted : person.micMuted;
+              const isCamOffNow = isMe ? localCameraOff : person.cameraOff;
+
+              return (
+                <div
+                  key={person.peerId}
+                  className="px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-9 h-9 rounded-full border border-slate-200 dark:border-[#2C3340] bg-slate-100 dark:bg-[#1C212A] flex items-center justify-center font-display text-xs font-bold text-slate-800 dark:text-[#F2F4F8] shrink-0 select-none">
+                      {initials}
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="text-sm font-semibold text-slate-900 dark:text-[#F2F4F8] truncate">
+                          {person.displayName}
+                          {isMe ? ' (You)' : ''}
+                        </span>
+                        <span className="text-slate-300 dark:text-[#394150]" aria-hidden="true">
+                          ·
+                        </span>
+                        <span
+                          className={`text-xs font-medium shrink-0 ${
+                            person.role === 'host'
+                              ? 'text-[#E11D48]'
+                              : person.isManager
+                                ? 'text-[#16A34A]'
+                                : 'text-slate-500 dark:text-[#8B95A5]'
+                          }`}
+                        >
+                          {roleText}
+                        </span>
+                      </div>
+                      <p className="text-xs font-mono tabular-nums text-slate-500 dark:text-[#8B95A5] truncate mt-0.5">
+                        {isCamOffNow ? 'Camera off' : `${Math.max(1, person.cameraCount)} Camera`}
+                        {person.screenCount > 0 ? ` · ${person.screenCount} Screen` : ''}
+                        {person.protocol
+                          ? ` · ${person.protocol === 'iroh-live' ? 'Iroh QUIC' : 'WebRTC'}`
+                          : ''}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-3 shrink-0">
+                    {isMe ? (
+                      <>
+                        <div className="w-24 hidden sm:block">
+                          <AudioMeterBar getLevelDb={getLocalAudioDb} muted={micMuted} compact />
+                        </div>
+                        <button
+                          type="button"
+                          onClick={onToggleLocalMic}
+                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border text-xs font-medium whitespace-nowrap cursor-pointer ${
+                            micMuted
+                              ? 'border-[#E11D48] bg-[#E11D48] text-white'
+                              : 'border-slate-200 dark:border-[#2C3340] bg-slate-50 dark:bg-[#1C2027] text-slate-800 dark:text-[#F2F4F8]'
+                          }`}
+                        >
+                          {micMuted ? (
+                            <MicOff className="w-3.5 h-3.5" />
+                          ) : (
+                            <Mic className="w-3.5 h-3.5" />
+                          )}
+                          <span>{micMuted ? 'Muted' : 'Mic On'}</span>
+                        </button>
+                      </>
+                    ) : (
+                      <span
+                        className={`inline-flex items-center gap-1.5 text-xs font-medium ${
+                          isMutedNow
+                            ? 'text-[#E11D48]'
+                            : 'text-slate-500 dark:text-[#8B95A5]'
+                        }`}
+                      >
+                        {isMutedNow ? (
+                          <MicOff className="w-3.5 h-3.5" />
+                        ) : (
+                          <Mic className="w-3.5 h-3.5 text-[#16A34A]" />
+                        )}
+                        <span>{isMutedNow ? 'Muted' : 'Mic On'}</span>
+                      </span>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      </div>
+    );
+  }
 
   // --- MANAGER CO-DIRECTOR PEOPLE VIEW (Driven by Host's Authoritative Snapshot) ---
   if (isManagerMode) {

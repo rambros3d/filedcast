@@ -20,6 +20,8 @@ import {
   type PeerRole,
   type QualityPresetId,
   type RecordingState,
+  type RoomCallMode,
+  type RoomRosterEntry,
   type SoundPad,
   type StoredChunk,
   type StreamChatMessage,
@@ -73,11 +75,12 @@ import { useGovernanceStore } from './stores/useGovernanceStore';
 import { useNetworkStore } from './stores/useNetworkStore';
 import { useRtmpStore } from './stores/useRtmpStore';
 import { useStreamChatStore } from './stores/useStreamChatStore';
+import { resolveIsDark, useThemeStore } from './stores/useThemeStore';
 import { AppSidebar, type SidebarViewId } from './components/AppSidebar';
+import { CallsView } from './components/CallsView';
 import { ConnectPeerModal } from './components/ConnectPeerModal';
 import { FirstStartupOnboarding } from './components/FirstStartupOnboarding';
 import { GreenRoomView } from './components/GreenRoomView';
-import { GuestCallView } from './components/GuestCallView';
 import { GuestKnockScreen, type GuestKnockStatus } from './components/GuestKnockScreen';
 import { PeopleDirectorView } from './components/PeopleDirectorView';
 import { SettingsWorkspaceView, type SettingsCategory } from './components/SettingsWorkspaceView';
@@ -152,21 +155,34 @@ export default function App() {
   const hasInviteUrl = Boolean(initialInvite?.roomCode || initialInvite?.irohTicket);
   const initialRole: PeerRole = hasInviteUrl ? 'guest' : savedRolePref || 'guest';
 
-  // Navigation, Sidebar & Theme
+  // Navigation, Sidebar & 3-State Theme (System default -> Light -> Dark)
   const [view, setView] = useState<AppView>(hasInviteUrl ? 'guest-knock' : 'home');
+  const [lastSessionView, setLastSessionView] = useState<'call' | 'studio'>('call');
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [sourcesCategory, setSourcesCategory] = useState<SourcesCategory>('videos');
   const [settingsCategory, setSettingsCategory] = useState<SettingsCategory>('account');
   const [greenRoomGuestTarget, setGreenRoomGuestTarget] = useState('');
-  const [darkMode, setDarkMode] = useState(true);
+  const themeMode = useThemeStore((s) => s.mode);
+  const cycleThemeMode = useThemeStore((s) => s.cycleMode);
+  const [systemPrefersDark, setSystemPrefersDark] = useState<boolean>(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(prefers-color-scheme: dark)').matches
+      : true
+  );
+  const [roomCallMode, setRoomCallMode] = useState<RoomCallMode>('meeting');
+  const [roomRoster, setRoomRoster] = useState<RoomRosterEntry[]>([]);
   const [connectOpen, setConnectOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [vaultRefreshToken, setVaultRefreshToken] = useState(0);
 
-  // Auto-collapse left sidebar to icon rail in Studio; auto-expand elsewhere
+  // Auto-collapse left sidebar to icon rail in Studio; auto-expand elsewhere; track active session view
   useEffect(() => {
     if (view === 'studio') {
       setSidebarCollapsed(true);
+      setLastSessionView('studio');
+    } else if (view === 'call') {
+      setSidebarCollapsed(false);
+      setLastSessionView('call');
     } else if (view !== 'guest-knock') {
       setSidebarCollapsed(false);
     }
@@ -347,6 +363,7 @@ export default function App() {
   const roleRef = useRef(role);
   const pendingIrohHostTicketRef = useRef<string | null>(pendingIrohHostTicket);
   const pendingManagerTokenRef = useRef<string | null>(pendingManagerToken);
+  const roomCallModeRef = useRef<RoomCallMode>(roomCallMode);
   const directorSnapshotVersionRef = useRef(0);
   const syncedManagersRef = useRef<Set<string>>(new Set());
   const getControlBusContextRef = useRef<() => ControlBusRuntimeContext>(() => {
@@ -362,6 +379,7 @@ export default function App() {
   roleRef.current = role;
   pendingIrohHostTicketRef.current = pendingIrohHostTicket;
   pendingManagerTokenRef.current = pendingManagerToken;
+  roomCallModeRef.current = roomCallMode;
 
   const getAudioLevelDb = useCallback(
     () => audioBusRef.current?.getAudioLevelDb() ?? -60,
@@ -451,7 +469,7 @@ export default function App() {
     [notify, peers]
   );
 
-  const handleLeaveGuestCall = useCallback(() => {
+  const handleLeaveCall = useCallback(() => {
     for (const p of peers) {
       meshRef.current?.disconnectPeer(p.peerId);
     }
@@ -459,9 +477,30 @@ export default function App() {
     useGovernanceStore.getState().resetRemoteManagerSession();
     setPendingIrohHostTicket(null);
     setPendingManagerToken(null);
+    setRoomCallMode('meeting');
+    setRoomRoster([]);
     setView('greenroom');
-    notify('Left the studio call.');
+    notify(roleRef.current === 'host' ? 'Ended the call and returned to Green Room.' : 'Left the call.');
   }, [notify, peers]);
+
+  const handleChangeRoomCallMode = useCallback(
+    (nextMode: RoomCallMode) => {
+      if (roleRef.current !== 'host') return;
+      setRoomCallMode(nextMode);
+      roomCallModeRef.current = nextMode;
+      meshRef.current?.broadcastCommand({
+        type: 'room:call_mode',
+        mode: nextMode,
+        hostName: displayNameRef.current || 'Host',
+      });
+      notify(
+        nextMode === 'streaming'
+          ? 'Switched participants to Streaming Only (bandwidth saver).'
+          : 'Switched participants back to Meeting View.'
+      );
+    },
+    [notify]
+  );
 
   // Combined allSources roster for Host Scene Switching & People Director Console
   const allSources = useMemo<MediaSourceItem[]>(() => {
@@ -603,12 +642,67 @@ export default function App() {
     bus.setSoloPeerIds(soloList);
   }, [peers, mutedPeerIds, peerVolumes, soloedPeerIds]);
 
-  // Sync Tailwind v4 `.dark` class on <html>
+  // Live OS color-scheme listener + Tailwind v4 `.dark` class sync on <html>
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const onChange = (e: MediaQueryListEvent) => setSystemPrefersDark(e.matches);
+    setSystemPrefersDark(mq.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
   useEffect(() => {
     const root = document.documentElement;
-    if (darkMode) root.classList.add('dark');
-    else root.classList.remove('dark');
-  }, [darkMode]);
+    const shouldBeDark = resolveIsDark(themeMode, systemPrefersDark);
+    root.classList.toggle('dark', shouldBeDark);
+  }, [themeMode, systemPrefersDark]);
+
+  // Host broadcasts lightweight room participant roster & active call mode to Guests
+  useEffect(() => {
+    if (role !== 'host' || peers.length === 0) return;
+    const hostCameras = localSources.filter((s) => s.kind === 'camera').length;
+    const hostScreens = localSources.filter((s) => s.kind === 'screen').length;
+    const roster: RoomRosterEntry[] = [
+      {
+        peerId: localPeerId,
+        displayName: displayName || 'Studio Host',
+        role: 'host',
+        micMuted,
+        cameraOff,
+        cameraCount: hostCameras,
+        screenCount: hostScreens,
+      },
+      ...peers.map((p) => ({
+        peerId: p.peerId,
+        displayName: p.displayName,
+        role: p.role,
+        isManager: Boolean(managerPeerIds[p.peerId]),
+        micMuted: Boolean(mutedPeerIds[p.peerId] || p.micMuted),
+        cameraOff: Boolean(p.cameraOff),
+        cameraCount: p.sources.filter((s) => s.kind === 'camera').length,
+        screenCount: p.sources.filter((s) => s.kind === 'screen').length,
+        protocol: p.protocol,
+      })),
+    ];
+    meshRef.current?.broadcastCommand({ type: 'room:roster', participants: roster });
+    meshRef.current?.broadcastCommand({
+      type: 'room:call_mode',
+      mode: roomCallMode,
+      hostName: displayName || 'Host',
+    });
+  }, [
+    role,
+    peers,
+    localSources,
+    localPeerId,
+    displayName,
+    micMuted,
+    cameraOff,
+    managerPeerIds,
+    mutedPeerIds,
+    roomCallMode,
+  ]);
 
   useEffect(() => {
     localStorage.setItem('fc_room', roomTitle);
@@ -679,21 +773,24 @@ export default function App() {
   }, [videoEffectsBySource, cameraOff, setAutoLightLift]);
 
   // Activate Host ProgramCompositor strictly on-demand (0 fps & 0 canvas work when idle)
+  // In 'streaming' (Streaming Only) call mode, suppress outbound return video to Guests to save bandwidth
+  // while keeping ProgramCompositor active for RTMP / Master Recording and Mix-Minus audio live.
   useEffect(() => {
     const compositor = compositorRef.current;
     if (!compositor) return;
+    const sendReturnVideo = role === 'host' && peers.length > 0 && roomCallMode === 'meeting';
     const compositorNeeded =
       role === 'host' &&
-      (peers.length > 0 ||
+      (sendReturnVideo ||
         isLiveRtmp ||
         (recordingState === 'recording' && recordProgramMaster));
     compositor.setActive(compositorNeeded);
-    if (compositorNeeded) {
+    if (sendReturnVideo) {
       meshRef.current?.setProgramReturnStream(compositor.getStream());
     } else {
       meshRef.current?.setProgramReturnStream(null);
     }
-  }, [role, peers.length, isLiveRtmp, recordingState, recordProgramMaster]);
+  }, [role, peers.length, roomCallMode, isLiveRtmp, recordingState, recordProgramMaster]);
 
   // On-demand Live Chat Box Canvas Source (`kind: 'chat'`) for Scene Layouts
   useEffect(() => {
@@ -1442,11 +1539,11 @@ export default function App() {
             if (roleRef.current !== 'guest' || cmd.targetPeerId !== localPeerId) return;
             useGovernanceStore.getState().setLocalManagerGrant(cmd.isManager, cmd.permissions);
             if (cmd.isManager) {
-              notify(`${cmd.hostName} promoted you to Co-Director (Manager). Studio & People tabs unlocked.`);
+              notify(`${cmd.hostName} promoted you to Co-Director (Manager). Studio & Sources tabs unlocked.`);
             } else {
               notify(`${cmd.hostName} revoked Co-Director permissions.`);
               setView((curView) =>
-                curView === 'studio' || curView === 'people' ? 'call' : curView
+                curView === 'studio' || curView === 'sources' ? 'call' : curView
               );
             }
           } else if (cmd.type === 'director:state_sync') {
@@ -1456,6 +1553,23 @@ export default function App() {
           } else if (cmd.type === 'director:action_ack') {
             if (cmd.targetPeerId === localPeerId && !cmd.ok && cmd.error) {
               notify(cmd.error);
+            }
+          } else if (cmd.type === 'room:call_mode') {
+            if (roleRef.current === 'guest') {
+              setRoomCallMode((prev) => {
+                if (prev !== cmd.mode) {
+                  notify(
+                    cmd.mode === 'streaming'
+                      ? `${cmd.hostName} switched the room to Streaming Only (bandwidth saver).`
+                      : `${cmd.hostName} switched the room to Meeting View.`
+                  );
+                }
+                return cmd.mode;
+              });
+            }
+          } else if (cmd.type === 'room:roster') {
+            if (roleRef.current === 'guest') {
+              setRoomRoster(cmd.participants);
             }
           }
         },
@@ -1486,6 +1600,7 @@ export default function App() {
       }
     );
     mesh.setProgramReturnStreamProvider(() => {
+      if (roomCallModeRef.current === 'streaming') return null;
       if (!compositorRef.current) return null;
       compositorRef.current.setActive(true);
       return compositorRef.current.getStream();
@@ -2836,9 +2951,13 @@ export default function App() {
     soundPads,
   ]);
 
-  const effectivePeopleCount = isCoDirector
-    ? remoteDirectorSnapshot?.sources.length ?? allSources.length
-    : allSources.length;
+  const effectivePeopleCount = !canAccessStudio
+    ? roomRoster.length > 0
+      ? roomRoster.length
+      : peers.length + 1
+    : isCoDirector
+      ? remoteDirectorSnapshot?.sources.length ?? allSources.length
+      : allSources.length;
   const effectiveKnocksCount = isCoDirector
     ? remoteDirectorSnapshot?.knocks.length ?? 0
     : knocks.length;
@@ -2867,6 +2986,17 @@ export default function App() {
   const handleSidebarNavigate = useCallback((nextView: SidebarViewId) => {
     setView(nextView);
   }, []);
+
+  const handleCycleTheme = useCallback(() => {
+    const next = cycleThemeMode();
+    notify(
+      next === 'system'
+        ? 'Appearance: System theme.'
+        : next === 'light'
+          ? 'Appearance: Light mode.'
+          : 'Appearance: Dark mode.'
+    );
+  }, [cycleThemeMode, notify]);
 
   const handleOpenSourcesCategory = useCallback((cat?: SourcesCategory) => {
     if (cat) setSourcesCategory(cat);
@@ -2906,8 +3036,8 @@ export default function App() {
           knocksCount={effectiveKnocksCount}
           activeSourcesCount={activeSourcesCount}
           isLiveOrRecording={recordingState === 'recording' || isLiveRtmp}
-          darkMode={darkMode}
-          onToggleTheme={() => setDarkMode((d) => !d)}
+          themeMode={themeMode}
+          onCycleTheme={handleCycleTheme}
           onOpenConnectModal={() => setConnectOpen(true)}
           accountName={displayName}
           accountProfilePic={accountProfilePic}
@@ -3028,7 +3158,7 @@ export default function App() {
                   roomCode,
                 });
               }
-              setView(canAccessStudio ? 'studio' : 'call');
+              setView('call');
             }}
           />
         )}
@@ -3093,6 +3223,8 @@ export default function App() {
             onOpenConnectModal={() => setConnectOpen(true)}
             onDisconnectPeer={handleDisconnectPeer}
             onOpenSettings={handleOpenSettingsCategory}
+            callMode={roomCallMode}
+            onChangeCallMode={role === 'host' ? handleChangeRoomCallMode : undefined}
           />
         )}
 
@@ -3125,7 +3257,7 @@ export default function App() {
           />
         )}
 
-        {view === 'people' && canAccessStudio && (
+        {view === 'people' && (
           <PeopleDirectorView
             allSources={allSources}
             peers={peers}
@@ -3139,19 +3271,33 @@ export default function App() {
             onSetPeerManager={role === 'host' ? handleSetPeerManager : undefined}
             onOpenInviteModal={() => setConnectOpen(true)}
             isManagerMode={isCoDirector}
+            isGuestReadOnly={!canAccessStudio}
+            localPeerId={localPeerId}
+            localDisplayName={displayName}
+            localCameraOff={cameraOff}
+            roomRoster={roomRoster}
             managerPermissions={grantedManagerPermissions}
             remoteDirectorSnapshot={remoteDirectorSnapshot}
             onDispatchDirectorAction={handleDispatchDirectorAction}
           />
         )}
 
-        {view === 'call' && role === 'guest' && (
-          <GuestCallView
+        {view === 'call' && (
+          <CallsView
+            role={role}
+            displayName={displayName}
+            localAvatarUrl={accountProfilePic}
             roomTitle={roomTitle}
             roomCode={roomCode}
+            callMode={roomCallMode}
+            onChangeCallMode={role === 'host' ? handleChangeRoomCallMode : undefined}
+            allSources={allSources}
             localSources={localSources}
             peers={peers}
             lanPeers={lanPeers}
+            knocks={knocks}
+            onAdmitKnock={role === 'host' ? handleAdmitKnock : undefined}
+            onDeclineKnock={role === 'host' ? handleDeclineKnock : undefined}
             micMuted={micMuted}
             cameraOff={cameraOff}
             recordingState={recordingState}
@@ -3159,6 +3305,7 @@ export default function App() {
             elapsedUs={elapsedUs}
             localChunksSaved={localChunksSaved}
             localBytesSaved={localBytesSaved}
+            isLiveRtmp={isLiveRtmp}
             chatMessages={chatMessages}
             getLocalAudioDb={getAudioLevelDb}
             onToggleMic={handleToggleMic}
@@ -3167,8 +3314,9 @@ export default function App() {
             onRemoveLocalSource={handleRemoveLocalSource}
             onSendChat={handleSendChat}
             onJoinLanPeer={handleJoinLanPeer}
-            onOpenJoinModal={() => setConnectOpen(true)}
-            onLeaveCall={handleLeaveGuestCall}
+            onOpenConnectModal={() => setConnectOpen(true)}
+            onLeaveCall={handleLeaveCall}
+            onOpenStudio={canAccessStudio ? () => setView('studio') : undefined}
           />
         )}
 
@@ -3188,7 +3336,8 @@ export default function App() {
             onApplyNetworkPosture={handleApplyNetworkPosture}
             onToggleEmbeddedLanServer={handleToggleEmbeddedLanServer}
             onApplySignalingUrl={handleApplySignalingUrl}
-            onBackToSession={() => setView(canAccessStudio ? 'studio' : 'call')}
+            onBackToSession={() => setView(canAccessStudio ? lastSessionView : 'call')}
+            backLabel={canAccessStudio && lastSessionView === 'studio' ? 'Studio' : 'Calls'}
             onNotify={notify}
           />
         )}

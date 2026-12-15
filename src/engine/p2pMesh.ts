@@ -169,9 +169,9 @@ export class P2PStudioMesh {
     if (this.localRole !== 'host') return;
     const videoTrack = stream?.getVideoTracks()[0] || null;
     for (const bundle of this.bundles.values()) {
-      if (bundle.programVideoSender && videoTrack) {
+      if (bundle.programVideoSender) {
         void bundle.programVideoSender.replaceTrack(videoTrack);
-      } else if (!bundle.programVideoSender && videoTrack && stream) {
+      } else if (videoTrack && stream) {
         bundle.programVideoSender = bundle.pc.addTrack(videoTrack, stream);
         void applySenderBitrateCap(bundle.programVideoSender, 2_200_000);
         void this.renegotiateBundle(bundle);
