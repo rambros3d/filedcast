@@ -5,10 +5,13 @@ mod iroh_node;
 mod lan_server;
 mod linux_media;
 mod mdns_discovery;
+mod youtube_chat;
 
 use iroh_node::{IrohConnectResult, IrohEndpointStatus, IrohHostSessionInfo, IrohNodeManager};
 use lan_server::{LanServerManager, LanServerStatus};
 use mdns_discovery::{MdnsDiscoveryManager, MdnsPeerInfo, MdnsStatus};
+use serde_json::Value;
+use youtube_chat::YoutubePollResponse;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -245,6 +248,34 @@ fn reset_media_permissions(app: AppHandle) -> Result<bool, String> {
     }
 }
 
+#[tauri::command]
+async fn mcp_configure(
+    enabled: bool,
+    token: String,
+    lan_mgr: State<'_, LanServerManager>,
+) -> Result<bool, String> {
+    lan_mgr.configure_mcp(enabled, token).await
+}
+
+#[tauri::command]
+async fn mcp_respond(
+    request_id: String,
+    response: Option<Value>,
+    lan_mgr: State<'_, LanServerManager>,
+) -> Result<bool, String> {
+    lan_mgr.respond_mcp(request_id, response).await
+}
+
+#[tauri::command]
+async fn youtube_poll_live_chat(
+    video_id: String,
+    continuation: Option<String>,
+    api_key: Option<String>,
+    live_chat_id: Option<String>,
+) -> Result<YoutubePollResponse, String> {
+    Ok(youtube_chat::poll_live_chat(video_id, continuation, api_key, live_chat_id).await)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // WebKitGTK's DMA-BUF renderer crashes with
@@ -301,7 +332,10 @@ pub fn run() {
             iroh_sync_iso_blob,
             iroh_send_signal,
             iroh_stop_session,
-            reset_media_permissions
+            reset_media_permissions,
+            mcp_configure,
+            mcp_respond,
+            youtube_poll_live_chat
         ])
         .run(tauri::generate_context!())
         .expect("error while running Fieldcast Tauri application");

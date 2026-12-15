@@ -4,19 +4,36 @@ import {
   Plus,
   Camera,
   Monitor,
+  MessageSquare,
   Sparkles,
   CornerDownRight,
   Star,
   SlidersHorizontal,
   Trash2,
   Clock,
+  Lock,
 } from 'lucide-react';
 import { getTemplatesForComposition } from '../core/sceneLayouts';
-import type { MediaSourceItem, PipCorner, WireframeRect } from '../core/types';
+import type {
+  BroadcastScene,
+  DirectorActionPayload,
+  DirectorSourceDescriptor,
+  MediaSourceItem,
+  PipCorner,
+  TransitionMode,
+  WireframeRect,
+} from '../core/types';
 import { useBroadcastStore } from '../stores/useBroadcastStore';
 
 interface SceneBarProps {
   allSources: MediaSourceItem[];
+  isManagerMode?: boolean;
+  canEditProduction?: boolean;
+  remoteScenes?: BroadcastScene[];
+  remoteActiveSceneId?: string;
+  remoteTransitionMode?: TransitionMode;
+  remoteSources?: DirectorSourceDescriptor[];
+  onDispatchDirectorAction?: (action: DirectorActionPayload) => void;
 }
 
 const PIP_CORNERS: Array<{ id: PipCorner; label: string }> = [
@@ -44,12 +61,12 @@ const TemplateWireframeSvg: React.FC<{ rects: WireframeRect[]; active: boolean }
         ? active
           ? '#E11D48'
           : '#334155'
-        : r.kind === 'screen'
+        : r.kind === 'screen' || r.kind === 'chat'
           ? '#1E293B'
           : '#1C2027';
       const stroke = r.isPip
         ? '#FDA4AF'
-        : r.kind === 'screen'
+        : r.kind === 'screen' || r.kind === 'chat'
           ? '#38BDF8'
           : active
             ? '#E11D48'
@@ -71,10 +88,19 @@ const TemplateWireframeSvg: React.FC<{ rects: WireframeRect[]; active: boolean }
   </svg>
 );
 
-export const SceneBar: React.FC<SceneBarProps> = ({ allSources }) => {
-  const scenes = useBroadcastStore((s) => s.scenes);
-  const activeSceneId = useBroadcastStore((s) => s.activeSceneId);
-  const transitionMode = useBroadcastStore((s) => s.transitionMode);
+export const SceneBar: React.FC<SceneBarProps> = ({
+  allSources,
+  isManagerMode = false,
+  canEditProduction = true,
+  remoteScenes,
+  remoteActiveSceneId,
+  remoteTransitionMode,
+  remoteSources,
+  onDispatchDirectorAction,
+}) => {
+  const localScenes = useBroadcastStore((s) => s.scenes);
+  const localActiveSceneId = useBroadcastStore((s) => s.activeSceneId);
+  const localTransitionMode = useBroadcastStore((s) => s.transitionMode);
 
   const setActiveScene = useBroadcastStore((s) => s.setActiveScene);
   const addLiveScene = useBroadcastStore((s) => s.addLiveScene);
@@ -89,6 +115,32 @@ export const SceneBar: React.FC<SceneBarProps> = ({ allSources }) => {
 
   const [deckOpen, setDeckOpen] = useState(true);
 
+  const scenes = isManagerMode ? (remoteScenes && remoteScenes.length > 0 ? remoteScenes : localScenes) : localScenes;
+  const activeSceneId = isManagerMode ? (remoteActiveSceneId || scenes[0]?.id || '') : localActiveSceneId;
+  const transitionMode = isManagerMode ? (remoteTransitionMode || 'fade') : localTransitionMode;
+
+  const effectiveSources: Array<{
+    sourceId: string;
+    kind: MediaSourceItem['kind'];
+    ownerName: string;
+    label: string;
+  }> = useMemo(() => {
+    if (isManagerMode && remoteSources) {
+      return remoteSources.map((s) => ({
+        sourceId: s.sourceId,
+        kind: s.kind,
+        ownerName: s.ownerName,
+        label: s.label,
+      }));
+    }
+    return allSources.map((s) => ({
+      sourceId: s.sourceId,
+      kind: s.kind,
+      ownerName: s.ownerName,
+      label: s.label,
+    }));
+  }, [isManagerMode, remoteSources, allSources]);
+
   const activeScene = useMemo(
     () => scenes.find((s) => s.id === activeSceneId) || scenes[0],
     [scenes, activeSceneId]
@@ -97,12 +149,12 @@ export const SceneBar: React.FC<SceneBarProps> = ({ allSources }) => {
   const pinnedSources = useMemo(() => {
     if (!activeScene || activeScene.isSlate) return [];
     return activeScene.pinnedSourceIds
-      .map((id) => allSources.find((s) => s.sourceId === id))
-      .filter((s): s is MediaSourceItem => Boolean(s));
-  }, [activeScene, allSources]);
+      .map((id) => effectiveSources.find((s) => s.sourceId === id))
+      .filter((s): s is NonNullable<typeof s> => Boolean(s));
+  }, [activeScene, effectiveSources]);
 
   const camCount = pinnedSources.filter((s) => s.kind === 'camera').length;
-  const scrCount = pinnedSources.filter((s) => s.kind === 'screen').length;
+  const scrCount = pinnedSources.filter((s) => s.kind === 'screen' || s.kind === 'chat').length;
 
   const matchingTemplates = useMemo(() => {
     if (!activeScene || activeScene.isSlate) return [];
@@ -111,11 +163,106 @@ export const SceneBar: React.FC<SceneBarProps> = ({ allSources }) => {
 
   const activeTemplate = matchingTemplates.find((t) => t.id === activeScene?.layoutId);
   const showPipControls = Boolean(activeTemplate?.hasPip);
+  const locked = isManagerMode && !canEditProduction;
+
+  const handleSwitchScene = (sceneId: string) => {
+    if (locked) return;
+    if (isManagerMode) {
+      onDispatchDirectorAction?.({ kind: 'scene:switch', sceneId });
+    } else {
+      setActiveScene(sceneId);
+    }
+  };
 
   const handleAddScene = () => {
-    const initialIds = allSources.slice(0, 8).map((s) => s.sourceId);
-    addLiveScene(`Scene ${scenes.filter((s) => !s.isSlate).length + 1}`, initialIds, allSources);
+    if (locked) return;
+    const name = `Scene ${scenes.filter((s) => !s.isSlate).length + 1}`;
+    const initialIds = effectiveSources.slice(0, 8).map((s) => s.sourceId);
+    if (isManagerMode) {
+      onDispatchDirectorAction?.({ kind: 'scene:create', name, initialSourceIds: initialIds });
+    } else {
+      addLiveScene(name, initialIds, allSources);
+    }
     setDeckOpen(true);
+  };
+
+  const handleSetTransition = (mode: TransitionMode) => {
+    if (locked) return;
+    if (isManagerMode) {
+      onDispatchDirectorAction?.({ kind: 'transition:set', mode });
+    } else {
+      setTransitionMode(mode);
+    }
+  };
+
+  const handleToggleSource = (sourceId: string) => {
+    if (locked || !activeScene) return;
+    if (isManagerMode) {
+      onDispatchDirectorAction?.({ kind: 'scene:toggle_source', sceneId: activeScene.id, sourceId });
+    } else {
+      toggleSourceInScene(activeScene.id, sourceId, allSources);
+    }
+  };
+
+  const handlePromoteHero = (sourceId: string) => {
+    if (locked || !activeScene) return;
+    if (isManagerMode) {
+      onDispatchDirectorAction?.({ kind: 'scene:promote_hero', sceneId: activeScene.id, sourceId });
+    } else {
+      promoteSourceToHero(activeScene.id, sourceId);
+    }
+  };
+
+  const handleToggleAutoLayout = () => {
+    if (locked || !activeScene) return;
+    if (isManagerMode) {
+      onDispatchDirectorAction?.({ kind: 'scene:toggle_auto_layout', sceneId: activeScene.id });
+    } else {
+      toggleAutoLayout(activeScene.id, allSources);
+    }
+  };
+
+  const handleSetPipCorner = (corner: PipCorner) => {
+    if (locked || !activeScene) return;
+    if (isManagerMode) {
+      onDispatchDirectorAction?.({ kind: 'scene:set_pip_corner', sceneId: activeScene.id, corner });
+    } else {
+      setScenePipCorner(activeScene.id, corner);
+    }
+  };
+
+  const handleDeleteScene = () => {
+    if (locked || !activeScene) return;
+    if (isManagerMode) {
+      onDispatchDirectorAction?.({ kind: 'scene:delete', sceneId: activeScene.id });
+    } else {
+      deleteScene(activeScene.id);
+    }
+  };
+
+  const handleSetLayout = (layoutId: string) => {
+    if (locked || !activeScene) return;
+    if (isManagerMode) {
+      onDispatchDirectorAction?.({
+        kind: 'scene:set_layout',
+        sceneId: activeScene.id,
+        layoutId,
+        autoLayout: false,
+      });
+    } else {
+      setSceneLayout(activeScene.id, layoutId, false);
+    }
+  };
+
+  const handleUpdateSlate = (
+    patch: Partial<Pick<BroadcastScene, 'slateTitle' | 'slateSubtitle' | 'countdownSec'>>
+  ) => {
+    if (locked || !activeScene) return;
+    if (isManagerMode) {
+      onDispatchDirectorAction?.({ kind: 'scene:update_slate', sceneId: activeScene.id, patch });
+    } else {
+      updateSlateConfig(activeScene.id, patch);
+    }
   };
 
   if (!activeScene) return null;
@@ -128,6 +275,7 @@ export const SceneBar: React.FC<SceneBarProps> = ({ allSources }) => {
           <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-[#8B95A5] mr-1 flex items-center gap-1 shrink-0">
             <Layers className="w-3.5 h-3.5" />
             Scenes
+            {locked && <Lock className="w-3 h-3 text-amber-500 ml-0.5" />}
           </span>
           {scenes.map((scene) => {
             const isActive = scene.id === activeScene.id;
@@ -135,8 +283,9 @@ export const SceneBar: React.FC<SceneBarProps> = ({ allSources }) => {
               <button
                 key={scene.id}
                 type="button"
-                onClick={() => setActiveScene(scene.id)}
-                className={`px-2.5 py-1.5 rounded-md text-xs font-medium whitespace-nowrap transition-colors border cursor-pointer flex items-center gap-1.5 ${
+                disabled={locked}
+                onClick={() => handleSwitchScene(scene.id)}
+                className={`px-2.5 py-1.5 rounded-md text-xs font-medium whitespace-nowrap transition-colors border cursor-pointer disabled:opacity-50 flex items-center gap-1.5 ${
                   isActive
                     ? 'border-[#E11D48] bg-[#E11D48] text-white'
                     : 'border-slate-200 dark:border-[#262B34] bg-slate-50 dark:bg-[#101318] text-slate-700 dark:text-[#CBD5E1] hover:border-slate-400 dark:hover:border-[#3A4252]'
@@ -158,9 +307,10 @@ export const SceneBar: React.FC<SceneBarProps> = ({ allSources }) => {
 
           <button
             type="button"
+            disabled={locked}
             onClick={handleAddScene}
             title="Add new live scene"
-            className="inline-flex items-center gap-1 px-2 py-1.5 rounded-md border border-dashed border-slate-300 dark:border-[#2C3340] text-xs text-slate-600 dark:text-[#8B95A5] hover:text-slate-900 dark:hover:text-white hover:border-slate-400 whitespace-nowrap cursor-pointer"
+            className="inline-flex items-center gap-1 px-2 py-1.5 rounded-md border border-dashed border-slate-300 dark:border-[#2C3340] text-xs text-slate-600 dark:text-[#8B95A5] hover:text-slate-900 dark:hover:text-white hover:border-slate-400 whitespace-nowrap cursor-pointer disabled:opacity-40"
           >
             <Plus className="w-3.5 h-3.5" />
             New Scene
@@ -174,8 +324,9 @@ export const SceneBar: React.FC<SceneBarProps> = ({ allSources }) => {
               <button
                 key={mode}
                 type="button"
-                onClick={() => setTransitionMode(mode)}
-                className={`px-2 py-0.5 rounded capitalize font-medium cursor-pointer ${
+                disabled={locked}
+                onClick={() => handleSetTransition(mode)}
+                className={`px-2 py-0.5 rounded capitalize font-medium cursor-pointer disabled:opacity-40 ${
                   transitionMode === mode
                     ? 'bg-white dark:bg-[#1C2027] text-slate-900 dark:text-[#F2F4F8]'
                     : 'text-slate-500 dark:text-[#8B95A5]'
@@ -201,7 +352,7 @@ export const SceneBar: React.FC<SceneBarProps> = ({ allSources }) => {
         </div>
       </div>
 
-      {/* Row 2: Active Scene Configurator (Source Pinning + Composition-Filtered Templates OR Slate Editor) */}
+      {/* Row 2: Active Scene Configurator */}
       {deckOpen && (
         <div className="px-4 py-3 border-t border-slate-200/80 dark:border-[#262B34] bg-slate-50/70 dark:bg-[#0F1217] space-y-3">
           {activeScene.isSlate ? (
@@ -212,11 +363,10 @@ export const SceneBar: React.FC<SceneBarProps> = ({ allSources }) => {
                 </label>
                 <input
                   type="text"
+                  disabled={locked}
                   value={activeScene.slateTitle || ''}
-                  onChange={(e) =>
-                    updateSlateConfig(activeScene.id, { slateTitle: e.target.value })
-                  }
-                  className="w-full px-2.5 py-1.5 rounded-md border border-slate-300 dark:border-[#262B34] bg-white dark:bg-[#14171C] text-xs text-slate-900 dark:text-[#F2F4F8]"
+                  onChange={(e) => handleUpdateSlate({ slateTitle: e.target.value })}
+                  className="w-full px-2.5 py-1.5 rounded-md border border-slate-300 dark:border-[#262B34] bg-white dark:bg-[#14171C] text-xs text-slate-900 dark:text-[#F2F4F8] disabled:opacity-50"
                 />
               </div>
               <div>
@@ -225,11 +375,10 @@ export const SceneBar: React.FC<SceneBarProps> = ({ allSources }) => {
                 </label>
                 <input
                   type="text"
+                  disabled={locked}
                   value={activeScene.slateSubtitle || ''}
-                  onChange={(e) =>
-                    updateSlateConfig(activeScene.id, { slateSubtitle: e.target.value })
-                  }
-                  className="w-full px-2.5 py-1.5 rounded-md border border-slate-300 dark:border-[#262B34] bg-white dark:bg-[#14171C] text-xs text-slate-900 dark:text-[#F2F4F8]"
+                  onChange={(e) => handleUpdateSlate({ slateSubtitle: e.target.value })}
+                  className="w-full px-2.5 py-1.5 rounded-md border border-slate-300 dark:border-[#262B34] bg-white dark:bg-[#14171C] text-xs text-slate-900 dark:text-[#F2F4F8] disabled:opacity-50"
                 />
               </div>
               {activeScene.slateKind === 'starting-soon' && (
@@ -243,8 +392,9 @@ export const SceneBar: React.FC<SceneBarProps> = ({ allSources }) => {
                       <button
                         key={sec}
                         type="button"
-                        onClick={() => updateSlateConfig(activeScene.id, { countdownSec: sec })}
-                        className={`px-2 py-1.5 rounded border font-mono text-[11px] cursor-pointer ${
+                        disabled={locked}
+                        onClick={() => handleUpdateSlate({ countdownSec: sec })}
+                        className={`px-2 py-1.5 rounded border font-mono text-[11px] cursor-pointer disabled:opacity-40 ${
                           activeScene.countdownSec === sec
                             ? 'border-[#E11D48] bg-[#E11D48]/10 text-[#E11D48]'
                             : 'border-slate-300 dark:border-[#262B34] bg-white dark:bg-[#14171C] text-slate-600 dark:text-[#8B95A5]'
@@ -259,18 +409,18 @@ export const SceneBar: React.FC<SceneBarProps> = ({ allSources }) => {
             </div>
           ) : (
             <>
-              {/* Source Pinning Bar (Distinguishes CAM vs SCR per User) */}
+              {/* Source Pinning Bar */}
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-1.5">
                   <span className="text-[11px] font-mono uppercase text-slate-500 dark:text-[#8B95A5] mr-1">
-                    Pinned ({pinnedSources.length}/8 · {camCount} CAM, {scrCount} SCR):
+                    Pinned ({pinnedSources.length}/8 · {camCount} CAM, {scrCount} SCR/CHAT):
                   </span>
-                  {allSources.length === 0 ? (
+                  {effectiveSources.length === 0 ? (
                     <span className="text-xs text-slate-500 dark:text-[#8B95A5]">
                       No active cameras or screens yet.
                     </span>
                   ) : (
-                    allSources.map((src) => {
+                    effectiveSources.map((src) => {
                       const isPinned = activeScene.pinnedSourceIds.includes(src.sourceId);
                       const isHero = activeScene.pinnedSourceIds[0] === src.sourceId;
                       return (
@@ -280,33 +430,39 @@ export const SceneBar: React.FC<SceneBarProps> = ({ allSources }) => {
                             isPinned
                               ? src.kind === 'screen'
                                 ? 'border-sky-500/60 bg-sky-500/10 text-slate-900 dark:text-[#F2F4F8]'
-                                : 'border-[#E11D48]/60 bg-[#E11D48]/10 text-slate-900 dark:text-[#F2F4F8]'
+                                : src.kind === 'chat'
+                                  ? 'border-violet-500/60 bg-violet-500/10 text-slate-900 dark:text-[#F2F4F8]'
+                                  : 'border-[#E11D48]/60 bg-[#E11D48]/10 text-slate-900 dark:text-[#F2F4F8]'
                               : 'border-slate-200 dark:border-[#262B34] bg-white dark:bg-[#14171C] text-slate-500 dark:text-[#8B95A5]'
                           }`}
                         >
                           <button
                             type="button"
-                            onClick={() => toggleSourceInScene(activeScene.id, src.sourceId, allSources)}
-                            className="inline-flex items-center gap-1.5 px-2 py-1 cursor-pointer"
+                            disabled={locked}
+                            onClick={() => handleToggleSource(src.sourceId)}
+                            className="inline-flex items-center gap-1.5 px-2 py-1 cursor-pointer disabled:opacity-40"
                           >
                             {src.kind === 'screen' ? (
                               <Monitor className="w-3 h-3 text-sky-500 shrink-0" />
+                            ) : src.kind === 'chat' ? (
+                              <MessageSquare className="w-3 h-3 text-violet-400 shrink-0" />
                             ) : (
                               <Camera className="w-3 h-3 text-[#E11D48] shrink-0" />
                             )}
                             <span className="font-mono text-[10px] uppercase opacity-75">
-                              {src.kind === 'screen' ? 'SCR' : 'CAM'}
+                              {src.kind === 'screen' ? 'SCR' : src.kind === 'chat' ? 'CHAT' : 'CAM'}
                             </span>
                             <span className="font-medium max-w-[140px] truncate">
-                              {src.ownerName} · {src.label}
+                              {src.kind === 'chat' ? src.label : `${src.ownerName} · ${src.label}`}
                             </span>
                           </button>
                           {isPinned && !isHero && pinnedSources.length > 1 && (
                             <button
                               type="button"
-                              onClick={() => promoteSourceToHero(activeScene.id, src.sourceId)}
+                              disabled={locked}
+                              onClick={() => handlePromoteHero(src.sourceId)}
                               title="Promote to Hero slot"
-                              className="px-1.5 py-1 border-l border-slate-200/70 dark:border-[#262B34] text-slate-400 hover:text-amber-500 cursor-pointer"
+                              className="px-1.5 py-1 border-l border-slate-200/70 dark:border-[#262B34] text-slate-400 hover:text-amber-500 cursor-pointer disabled:opacity-40"
                             >
                               <Star className="w-3 h-3" />
                             </button>
@@ -321,8 +477,9 @@ export const SceneBar: React.FC<SceneBarProps> = ({ allSources }) => {
                 <div className="flex items-center gap-2 shrink-0">
                   <button
                     type="button"
-                    onClick={() => toggleAutoLayout(activeScene.id, allSources)}
-                    className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-[11px] font-medium cursor-pointer ${
+                    disabled={locked}
+                    onClick={handleToggleAutoLayout}
+                    className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-[11px] font-medium cursor-pointer disabled:opacity-40 ${
                       activeScene.autoLayout
                         ? 'border-emerald-500/50 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
                         : 'border-slate-300 dark:border-[#262B34] text-slate-600 dark:text-[#8B95A5]'
@@ -343,8 +500,9 @@ export const SceneBar: React.FC<SceneBarProps> = ({ allSources }) => {
                           <button
                             key={c.id}
                             type="button"
-                            onClick={() => setScenePipCorner(activeScene.id, c.id)}
-                            className={`px-1.5 py-0.5 rounded font-mono text-[10px] cursor-pointer ${
+                            disabled={locked}
+                            onClick={() => handleSetPipCorner(c.id)}
+                            className={`px-1.5 py-0.5 rounded font-mono text-[10px] cursor-pointer disabled:opacity-40 ${
                               activeScene.pipCorner === c.id
                                 ? 'bg-[#E11D48] text-white'
                                 : 'text-slate-500 dark:text-[#8B95A5]'
@@ -360,9 +518,10 @@ export const SceneBar: React.FC<SceneBarProps> = ({ allSources }) => {
                   {scenes.length > 1 && (
                     <button
                       type="button"
-                      onClick={() => deleteScene(activeScene.id)}
+                      disabled={locked}
+                      onClick={handleDeleteScene}
                       title="Delete this scene"
-                      className="p-1 text-slate-400 hover:text-[#E11D48] cursor-pointer"
+                      className="p-1 text-slate-400 hover:text-[#E11D48] cursor-pointer disabled:opacity-40"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -370,7 +529,7 @@ export const SceneBar: React.FC<SceneBarProps> = ({ allSources }) => {
                 </div>
               </div>
 
-              {/* Composition-Filtered Template Picker (Strictly shows ONLY templates matching current C + S count!) */}
+              {/* Composition-Filtered Template Picker */}
               {matchingTemplates.length > 0 && (
                 <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-5 gap-2">
                   {matchingTemplates.map((tpl) => {
@@ -379,8 +538,9 @@ export const SceneBar: React.FC<SceneBarProps> = ({ allSources }) => {
                       <button
                         key={tpl.id}
                         type="button"
-                        onClick={() => setSceneLayout(activeScene.id, tpl.id, false)}
-                        className={`text-left p-2 rounded-md border transition-colors cursor-pointer ${
+                        disabled={locked}
+                        onClick={() => handleSetLayout(tpl.id)}
+                        className={`text-left p-2 rounded-md border transition-colors cursor-pointer disabled:opacity-40 ${
                           isSelected
                             ? 'border-[#E11D48] bg-[#E11D48]/10'
                             : 'border-slate-200 dark:border-[#262B34] bg-white dark:bg-[#14171C] hover:border-slate-400 dark:hover:border-[#3A4252]'

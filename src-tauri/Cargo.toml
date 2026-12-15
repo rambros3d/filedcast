@@ -26,6 +26,7 @@ mdns-sd = "0.13"
 iroh = "1"
 iroh-tickets = "1"
 base64 = "0.22"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 
 # Linux: enable-media-stream & enable-webrtc in the WebKitGTK webview (see src/linux_media.rs).
 # Version/feature set matched to wry 0.58 so both share one webkit2gtk copy.

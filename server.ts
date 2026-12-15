@@ -1,4 +1,5 @@
 import { spawn, spawnSync, type ChildProcess } from 'child_process';
+import crypto from 'crypto';
 import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -89,6 +90,8 @@ const SignalMsgSchema = z.discriminatedUnion('type', [
     runtimeMode: RuntimeModeSchema.optional(),
     supportedProtocols: z.array(ProtocolSchema).max(4).optional(),
     irohTicket: z.string().max(1024).optional(),
+    requestedManager: z.boolean().optional(),
+    managerToken: z.string().max(128).optional(),
   }),
   z.object({
     type: z.literal('room:admit'),
@@ -122,6 +125,298 @@ const RtmpStartSchema = z.object({
   videoBitrateKbps: z.number().int().min(1000).max(12000).default(4500),
 });
 
+const YoutubePollSchema = z.object({
+  videoId: z.string().regex(/^[A-Za-z0-9_-]{11}$/),
+  continuation: z.string().max(512).nullable().optional(),
+  apiKey: z.string().max(128).nullable().optional(),
+  liveChatId: z.string().max(256).nullable().optional(),
+});
+
+function isLoopbackIp(addr: string | undefined): boolean {
+  if (!addr) return false;
+  return addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1';
+}
+
+function timingSafeTokenEquals(a: string, b: string): boolean {
+  if (!a || !b) return false;
+  const ha = crypto.createHash('sha256').update(a).digest();
+  const hb = crypto.createHash('sha256').update(b).digest();
+  return crypto.timingSafeEqual(ha, hb);
+}
+
+function extractYoutubeTextRuns(runs: unknown): string {
+  if (!Array.isArray(runs)) return '';
+  return runs
+    .map((r) => {
+      if (!r || typeof r !== 'object') return '';
+      const rec = r as Record<string, unknown>;
+      if (typeof rec.text === 'string') return rec.text;
+      const emoji = rec.emoji as { shortcuts?: string[] } | undefined;
+      if (emoji?.shortcuts && emoji.shortcuts.length > 0) return emoji.shortcuts[0];
+      return '';
+    })
+    .join('')
+    .trim();
+}
+
+async function pollYoutubeLiveChat(params: {
+  videoId: string;
+  continuation?: string | null;
+  apiKey?: string | null;
+  liveChatId?: string | null;
+}) {
+  const officialApiKey = (process.env.YOUTUBE_API_KEY || '').trim();
+
+  // Path A: Official YouTube Data API v3 when server-side YOUTUBE_API_KEY is configured
+  if (officialApiKey) {
+    let liveChatId = params.liveChatId || null;
+    let channelTitle: string | undefined;
+
+    if (!liveChatId) {
+      const videoUrl = `https://www.googleapis.com/youtube/v3/videos?part=liveStreamingDetails,snippet&id=${encodeURIComponent(
+        params.videoId
+      )}&key=${encodeURIComponent(officialApiKey)}`;
+      const vRes = await fetch(videoUrl);
+      const vJson = (await vRes.json()) as {
+        items?: Array<{
+          snippet?: { channelTitle?: string };
+          liveStreamingDetails?: { activeLiveChatId?: string };
+        }>;
+        error?: { message?: string };
+      };
+      if (!vRes.ok) {
+        return {
+          ok: false,
+          mode: 'official-api' as const,
+          error: vJson.error?.message || 'YouTube Data API rejected the video lookup.',
+        };
+      }
+      const item = vJson.items?.[0];
+      liveChatId = item?.liveStreamingDetails?.activeLiveChatId || null;
+      channelTitle = item?.snippet?.channelTitle;
+      if (!liveChatId) {
+        return {
+          ok: false,
+          mode: 'official-api' as const,
+          error: 'This YouTube video does not have an active live chat right now.',
+        };
+      }
+    }
+
+    const msgUrl = `https://www.googleapis.com/youtube/v3/liveChat/messages?part=snippet,authorDetails&liveChatId=${encodeURIComponent(
+      liveChatId
+    )}&key=${encodeURIComponent(officialApiKey)}${
+      params.continuation ? `&pageToken=${encodeURIComponent(params.continuation)}` : ''
+    }`;
+    const mRes = await fetch(msgUrl);
+    const mJson = (await mRes.json()) as {
+      nextPageToken?: string;
+      pollingIntervalMillis?: number;
+      items?: Array<{
+        id?: string;
+        snippet?: { displayMessage?: string; publishedAt?: string };
+        authorDetails?: {
+          displayName?: string;
+          isChatOwner?: boolean;
+          isChatModerator?: boolean;
+          isChatSponsor?: boolean;
+        };
+      }>;
+      error?: { message?: string };
+    };
+    if (!mRes.ok) {
+      return {
+        ok: false,
+        mode: 'official-api' as const,
+        error: mJson.error?.message || 'Failed to poll YouTube Live Chat messages.',
+      };
+    }
+
+    const messages = (mJson.items || [])
+      .map((item) => {
+        const text = item.snippet?.displayMessage?.trim() || '';
+        if (!text) return null;
+        const badge = item.authorDetails?.isChatOwner
+          ? 'broadcaster'
+          : item.authorDetails?.isChatModerator
+            ? 'moderator'
+            : item.authorDetails?.isChatSponsor
+              ? 'member'
+              : undefined;
+        return {
+          id: `yt-${item.id || `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`}`,
+          authorName: item.authorDetails?.displayName || 'YouTube Viewer',
+          roleBadge: badge,
+          text,
+          timestamp: item.snippet?.publishedAt ? Date.parse(item.snippet.publishedAt) : Date.now(),
+        };
+      })
+      .filter((m): m is NonNullable<typeof m> => Boolean(m));
+
+    return {
+      ok: true,
+      mode: 'official-api' as const,
+      channelTitle,
+      liveChatId,
+      continuation: mJson.nextPageToken || params.continuation || null,
+      pollIntervalMs: Math.max(2500, Number(mJson.pollingIntervalMillis) || 4000),
+      messages,
+    };
+  }
+
+  // Path B: Zero-key public live-chat continuation polling directly to youtube.com
+  let continuation = params.continuation || null;
+  let clientKey = params.apiKey || null;
+  let channelTitle: string | undefined;
+
+  if (!continuation || !clientKey) {
+    const watchRes = await fetch(
+      `https://www.youtube.com/watch?v=${encodeURIComponent(params.videoId)}`,
+      {
+        headers: {
+          'User-Agent':
+            'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+          'Accept-Language': 'en-US,en;q=0.9',
+        },
+      }
+    );
+    if (!watchRes.ok) {
+      return {
+        ok: false,
+        mode: 'public-poll' as const,
+        error: `YouTube returned HTTP ${watchRes.status} for video ${params.videoId}.`,
+      };
+    }
+    const html = await watchRes.text();
+    const keyMatch = html.match(/"INNERTUBE_API_KEY":"([^"]+)"/);
+    const contMatch =
+      html.match(/"liveChatRenderer"[\s\S]{0,600}?"continuation":"([^"]+)"/) ||
+      html.match(/"subMenuItems"[\s\S]{0,800}?"continuation":"([^"]+)"/);
+    const authorMatch = html.match(/"ownerChannelName":"([^"]+)"/);
+    clientKey = keyMatch?.[1] || null;
+    continuation = contMatch?.[1] || null;
+    channelTitle = authorMatch?.[1];
+
+    if (!clientKey || !continuation) {
+      return {
+        ok: false,
+        mode: 'public-poll' as const,
+        error:
+          'No active public live chat continuation found for this video. Confirm the broadcast is live (or configure YOUTUBE_API_KEY on your local host).',
+      };
+    }
+  }
+
+  const chatRes = await fetch(
+    `https://www.youtube.com/youtubei/v1/live_chat/get_live_chat?key=${encodeURIComponent(clientKey)}`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'User-Agent':
+          'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+      },
+      body: JSON.stringify({
+        context: {
+          client: {
+            clientName: 'WEB',
+            clientVersion: '2.20250101.00.00',
+          },
+        },
+        continuation,
+      }),
+    }
+  );
+  if (!chatRes.ok) {
+    return {
+      ok: false,
+      mode: 'public-poll' as const,
+      error: `YouTube live chat endpoint returned HTTP ${chatRes.status}.`,
+    };
+  }
+
+  const payload = (await chatRes.json()) as {
+    continuationContents?: {
+      liveChatContinuation?: {
+        continuations?: Array<{
+          invalidationContinuationData?: { continuation?: string; timeoutMs?: number };
+          timedContinuationData?: { continuation?: string; timeoutMs?: number };
+        }>;
+        actions?: Array<{
+          addChatItemAction?: {
+            item?: {
+              liveChatTextMessageRenderer?: {
+                id?: string;
+                timestampUsec?: string;
+                authorName?: { simpleText?: string };
+                message?: { runs?: unknown[] };
+                authorBadges?: Array<{
+                  liveChatAuthorBadgeRenderer?: { tooltip?: string };
+                }>;
+              };
+            };
+          };
+        }>;
+      };
+    };
+  };
+
+  const lc = payload.continuationContents?.liveChatContinuation;
+  const nextContObj = lc?.continuations?.[0];
+  const nextContinuation =
+    nextContObj?.invalidationContinuationData?.continuation ||
+    nextContObj?.timedContinuationData?.continuation ||
+    continuation;
+  const pollIntervalMs = Math.max(
+    2500,
+    Math.min(
+      12000,
+      Number(
+        nextContObj?.invalidationContinuationData?.timeoutMs ||
+          nextContObj?.timedContinuationData?.timeoutMs ||
+          3500
+      )
+    )
+  );
+
+  const messages = (lc?.actions || [])
+    .map((act) => {
+      const r = act.addChatItemAction?.item?.liveChatTextMessageRenderer;
+      if (!r) return null;
+      const text = extractYoutubeTextRuns(r.message?.runs);
+      if (!text) return null;
+      const tooltips = (r.authorBadges || [])
+        .map((b) => (b.liveChatAuthorBadgeRenderer?.tooltip || '').toLowerCase())
+        .join(' ');
+      const roleBadge = tooltips.includes('owner')
+        ? 'broadcaster'
+        : tooltips.includes('moderator')
+          ? 'moderator'
+          : tooltips.includes('member')
+            ? 'member'
+            : undefined;
+      const tsUsec = Number(r.timestampUsec);
+      return {
+        id: `yt-${r.id || `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`}`,
+        authorName: r.authorName?.simpleText || 'YouTube Viewer',
+        roleBadge,
+        text,
+        timestamp: Number.isFinite(tsUsec) && tsUsec > 0 ? Math.floor(tsUsec / 1000) : Date.now(),
+      };
+    })
+    .filter((m): m is NonNullable<typeof m> => Boolean(m));
+
+  return {
+    ok: true,
+    mode: 'public-poll' as const,
+    channelTitle,
+    continuation: nextContinuation,
+    apiKey: clientKey,
+    pollIntervalMs,
+    messages,
+  };
+}
+
 function safeSend(ws: WebSocket | undefined, data: unknown) {
   if (ws && ws.readyState === WebSocket.OPEN) {
     ws.send(JSON.stringify(data));
@@ -130,6 +425,7 @@ function safeSend(ws: WebSocket | undefined, data: unknown) {
 
 async function startServer() {
   const app = express();
+  app.use(express.json({ limit: '512kb' }));
   const server = http.createServer(app);
 
   // 1. Unified LAN ZeroConf Beacon + Invite Room Knock/Admit Signaling Server
@@ -250,6 +546,8 @@ async function startServer() {
               runtimeMode: msg.runtimeMode,
               supportedProtocols: msg.supportedProtocols,
               irohTicket: msg.irohTicket,
+              requestedManager: msg.requestedManager,
+              managerToken: msg.managerToken,
             });
           }
         } else if (msg.type === 'room:admit') {
@@ -431,6 +729,62 @@ async function startServer() {
     ws.on('close', stopAll);
   });
 
+  // 3. Local Streamable HTTP MCP Bridge (/ws/mcp-bridge <-> POST /mcp)
+  // Bridges loopback MCP JSON-RPC 2.0 requests from AI agents directly into the active Host studio tab.
+  const wssMcp = new WebSocketServer({ noServer: true });
+  let mcpHostWs: WebSocket | null = null;
+  let mcpEnabled = false;
+  let mcpBearerToken = '';
+  const pendingMcpCalls = new Map<
+    string,
+    { resolve: (val: unknown) => void; timer: ReturnType<typeof setTimeout> }
+  >();
+
+  wssMcp.on('connection', (ws) => {
+    ws.on('message', (raw) => {
+      try {
+        const msg = JSON.parse(raw.toString()) as {
+          type?: string;
+          enabled?: boolean;
+          token?: string;
+          requestId?: string;
+          response?: unknown;
+        };
+        if (msg.type === 'mcp:register') {
+          mcpHostWs = ws;
+          mcpEnabled = Boolean(msg.enabled);
+          mcpBearerToken = typeof msg.token === 'string' ? msg.token : '';
+        } else if (msg.type === 'mcp:response' && msg.requestId) {
+          const pending = pendingMcpCalls.get(msg.requestId);
+          if (pending) {
+            clearTimeout(pending.timer);
+            pendingMcpCalls.delete(msg.requestId);
+            pending.resolve(msg.response ?? null);
+          }
+        }
+      } catch {
+        // ignore malformed MCP bridge frames
+      }
+    });
+
+    ws.on('close', () => {
+      if (mcpHostWs === ws) {
+        mcpHostWs = null;
+        mcpEnabled = false;
+        mcpBearerToken = '';
+        for (const [id, pending] of pendingMcpCalls.entries()) {
+          clearTimeout(pending.timer);
+          pending.resolve({
+            jsonrpc: '2.0',
+            id: null,
+            error: { code: -32000, message: 'Host Studio disconnected from MCP bridge.' },
+          });
+          pendingMcpCalls.delete(id);
+        }
+      }
+    });
+  });
+
   server.on('upgrade', (request, socket, head) => {
     const url = request.url || '';
     if (url.startsWith('/ws/lan-beacon')) {
@@ -441,8 +795,121 @@ async function startServer() {
       wssRtmp.handleUpgrade(request, socket, head, (ws) => {
         wssRtmp.emit('connection', ws, request);
       });
+    } else if (url.startsWith('/ws/mcp-bridge')) {
+      wssMcp.handleUpgrade(request, socket, head, (ws) => {
+        wssMcp.emit('connection', ws, request);
+      });
     } else {
       socket.destroy();
+    }
+  });
+
+  // Built-in Streamable HTTP MCP Endpoint (Loopback-only + Constant-Time Bearer Auth + No Wildcard CORS)
+  app.post('/mcp', async (req, res) => {
+    if (!isLoopbackIp(req.socket.remoteAddress)) {
+      res.status(403).json({
+        jsonrpc: '2.0',
+        id: null,
+        error: { code: -32001, message: 'MCP endpoint accepts loopback (127.0.0.1) connections only.' },
+      });
+      return;
+    }
+
+    // Reject cross-origin browser requests to prevent DNS rebinding / CSRF
+    const origin = req.headers.origin;
+    if (origin && !/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)) {
+      res.status(403).json({
+        jsonrpc: '2.0',
+        id: null,
+        error: { code: -32002, message: 'Cross-origin MCP requests are blocked.' },
+      });
+      return;
+    }
+
+    if (!mcpEnabled || !mcpHostWs || mcpHostWs.readyState !== WebSocket.OPEN) {
+      res.status(503).json({
+        jsonrpc: '2.0',
+        id: req.body?.id ?? null,
+        error: {
+          code: -32003,
+          message: 'Fieldcast MCP server is disabled or no Host studio is active.',
+        },
+      });
+      return;
+    }
+
+    const authHeader = String(req.headers.authorization || '');
+    const suppliedToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    if (!timingSafeTokenEquals(suppliedToken, mcpBearerToken)) {
+      res.status(401).json({
+        jsonrpc: '2.0',
+        id: req.body?.id ?? null,
+        error: { code: -32004, message: 'Invalid or missing MCP Bearer token.' },
+      });
+      return;
+    }
+
+    const body = req.body;
+    if (!body || typeof body !== 'object' || typeof body.method !== 'string') {
+      res.status(400).json({
+        jsonrpc: '2.0',
+        id: null,
+        error: { code: -32600, message: 'Invalid JSON-RPC 2.0 request.' },
+      });
+      return;
+    }
+
+    // Echo optional Mcp-Session-Id for compatibility with 2025 Streamable HTTP clients
+    const sessionId =
+      typeof req.headers['mcp-session-id'] === 'string'
+        ? req.headers['mcp-session-id']
+        : body.method === 'initialize'
+          ? `fc-${crypto.randomUUID()}`
+          : null;
+    if (sessionId) {
+      res.setHeader('Mcp-Session-Id', sessionId);
+    }
+
+    const requestId = `mcp-${crypto.randomUUID()}`;
+    const reply = await new Promise<unknown>((resolve) => {
+      const timer = setTimeout(() => {
+        pendingMcpCalls.delete(requestId);
+        resolve({
+          jsonrpc: '2.0',
+          id: body.id ?? null,
+          error: { code: -32005, message: 'Timed out waiting for Host studio response.' },
+        });
+      }, 12_000);
+      pendingMcpCalls.set(requestId, { resolve, timer });
+      safeSend(mcpHostWs!, { type: 'mcp:request', requestId, payload: body });
+    });
+
+    if (reply === null) {
+      res.status(202).end();
+      return;
+    }
+    res.setHeader('Content-Type', 'application/json');
+    res.status(200).json(reply);
+  });
+
+  // Safe local YouTube Live Chat polling endpoint (strict 11-char videoId validation; zero SSRF)
+  app.post('/api/chat/youtube/poll', async (req, res) => {
+    const parsed = YoutubePollSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        ok: false,
+        error: 'Provide a valid 11-character YouTube Video ID.',
+      });
+      return;
+    }
+    try {
+      const result = await pollYoutubeLiveChat(parsed.data);
+      res.status(200).json(result);
+    } catch (err) {
+      res.status(502).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to poll YouTube Live chat.',
+      });
     }
   });
 
@@ -452,6 +919,7 @@ async function startServer() {
       beaconPeers: announcements.size,
       activeRooms: rooms.size,
       ffmpegAvailable: FFMPEG_AVAILABLE,
+      mcpEnabled,
     });
   });
 

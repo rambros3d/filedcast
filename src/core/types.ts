@@ -6,7 +6,7 @@ export type MarkerCategory = 'Highlight' | 'Cut' | 'Chapter' | 'Note';
 
 export type TrackKind = 'audio-wav' | 'video' | 'screen' | 'program';
 
-export type SourceKind = 'camera' | 'screen';
+export type SourceKind = 'camera' | 'screen' | 'chat';
 
 export type TransportKind = 'lan-zeroconf' | 'invite-link' | 'qr-ticket' | 'iroh-quic';
 
@@ -180,6 +180,133 @@ export interface KnockRequest {
   runtimeMode?: RuntimeMode;
   supportedProtocols?: MediaProtocol[];
   irohTicket?: string;
+  requestedManager?: boolean;
+  managerToken?: string;
+}
+
+export type StreamChatPlatform = 'twitch' | 'youtube';
+
+export type StreamChatConnectionState = 'disconnected' | 'connecting' | 'connected' | 'error';
+
+export interface StreamChatMessage {
+  id: string;
+  platform: StreamChatPlatform;
+  channel: string;
+  authorName: string;
+  authorColor?: string;
+  roleBadge?: 'broadcaster' | 'moderator' | 'vip' | 'subscriber' | 'member';
+  text: string;
+  timestamp: number;
+}
+
+export type DirectorPermissionScope = 'production' | 'people' | 'interaction' | 'lifecycle';
+
+export interface DirectorPermissions {
+  production: boolean; // Scenes, layouts, overlays, video/audio effects
+  people: boolean; // Mute, blank video, gain, waiting room admit/decline
+  interaction: boolean; // Markers, soundboard pads, studio chat, viewer chat spotlights
+  lifecycle: boolean; // Start/stop recording, RTMP live stream, disconnect peers
+}
+
+export type DirectorActorType = 'host' | 'manager' | 'mcp';
+
+export interface DirectorActivityEntry {
+  id: string;
+  timestamp: number;
+  actorType: DirectorActorType;
+  actorName: string;
+  scope: DirectorPermissionScope;
+  action: string;
+  summary: string;
+  status: 'ok' | 'denied' | 'error';
+  error?: string;
+}
+
+export interface DirectorSourceDescriptor {
+  sourceId: string;
+  ownerPeerId: string;
+  ownerName: string;
+  ownerRole: PeerRole;
+  kind: SourceKind;
+  label: string;
+  isLocalToHost: boolean;
+  muted: boolean;
+  cameraOff: boolean;
+  videoBlanked: boolean;
+}
+
+export type DirectorActionPayload =
+  | { kind: 'scene:switch'; sceneId: string }
+  | { kind: 'scene:create'; name: string; initialSourceIds?: string[] }
+  | { kind: 'scene:delete'; sceneId: string }
+  | { kind: 'scene:toggle_source'; sceneId: string; sourceId: string }
+  | { kind: 'scene:promote_hero'; sceneId: string; sourceId: string }
+  | { kind: 'scene:set_layout'; sceneId: string; layoutId: string; autoLayout?: boolean }
+  | { kind: 'scene:set_pip_corner'; sceneId: string; corner: PipCorner }
+  | { kind: 'scene:toggle_auto_layout'; sceneId: string }
+  | {
+      kind: 'scene:update_slate';
+      sceneId: string;
+      patch: Partial<Pick<BroadcastScene, 'slateTitle' | 'slateSubtitle' | 'countdownSec'>>;
+    }
+  | { kind: 'transition:set'; mode: TransitionMode }
+  | { kind: 'overlay:toggle_lower_third'; id: string }
+  | { kind: 'overlay:add_lower_third'; name: string; title: string; accent: LowerThirdItem['accent'] }
+  | { kind: 'overlay:remove_lower_third'; id: string }
+  | { kind: 'overlay:set_ticker'; enabled?: boolean; text?: string }
+  | { kind: 'overlay:set_show_bug'; enabled: boolean }
+  | { kind: 'effects:set_video'; sourceId?: string; patch: Partial<VideoEffectSettings> }
+  | { kind: 'effects:set_audio'; patch: Partial<AudioEffectSettings> }
+  | { kind: 'people:set_mute'; peerId: string; muted: boolean }
+  | { kind: 'people:set_volume'; peerId: string; volume: number }
+  | { kind: 'people:set_blank'; sourceId: string; blanked: boolean }
+  | { kind: 'people:admit_knock'; peerId: string }
+  | { kind: 'people:decline_knock'; peerId: string }
+  | { kind: 'people:set_manager'; peerId: string; isManager: boolean }
+  | { kind: 'people:disconnect'; peerId: string }
+  | { kind: 'interaction:drop_marker'; category: MarkerCategory; label: string }
+  | { kind: 'interaction:trigger_pad'; padId: string }
+  | { kind: 'interaction:send_chat'; text: string }
+  | { kind: 'chat:connect_stream'; platform: StreamChatPlatform; target: string }
+  | { kind: 'chat:disconnect_stream'; platform: StreamChatPlatform }
+  | { kind: 'chat:pin_message'; messageId: string | null }
+  | { kind: 'chat:toggle_scene_source'; enabled: boolean }
+  | { kind: 'lifecycle:start_recording' }
+  | { kind: 'lifecycle:stop_recording' }
+  | { kind: 'lifecycle:start_rtmp' }
+  | { kind: 'lifecycle:stop_rtmp' };
+
+export interface DirectorStateSnapshot {
+  version: number;
+  hostPeerId: string;
+  hostName: string;
+  roomCode: string;
+  roomTitle: string;
+  scenes: BroadcastScene[];
+  activeSceneId: string;
+  transitionMode: TransitionMode;
+  lowerThirds: LowerThirdItem[];
+  activeLowerThirdId: string | null;
+  tickerEnabled: boolean;
+  tickerText: string;
+  showBugEnabled: boolean;
+  blankedSourceIds: Record<string, boolean>;
+  mutedPeerIds: Record<string, boolean>;
+  peerVolumes: Record<string, number>;
+  managerPeerIds: Record<string, boolean>;
+  knocks: KnockRequest[];
+  sources: DirectorSourceDescriptor[];
+  streamMessages: StreamChatMessage[];
+  pinnedChatMessage: StreamChatMessage | null;
+  chatSceneSourceEnabled: boolean;
+  twitchChannel: string;
+  twitchState: StreamChatConnectionState;
+  youtubeTarget: string;
+  youtubeState: StreamChatConnectionState;
+  recordingState: RecordingState;
+  isLiveRtmp: boolean;
+  remoteControlPaused: boolean;
+  managerPermissions: DirectorPermissions;
 }
 
 export type RtmpPlatform = 'YouTube' | 'Twitch' | 'Kick' | 'Custom';
@@ -453,5 +580,30 @@ export type StudioCommand =
       key: string;
       sha256: string;
       ok: boolean;
+      error?: string;
+    }
+  | {
+      type: 'director:role_update';
+      targetPeerId: string;
+      isManager: boolean;
+      permissions: DirectorPermissions;
+      hostName: string;
+    }
+  | {
+      type: 'director:state_sync';
+      snapshot: DirectorStateSnapshot;
+    }
+  | {
+      type: 'director:action';
+      requestId: string;
+      senderName: string;
+      action: DirectorActionPayload;
+    }
+  | {
+      type: 'director:action_ack';
+      requestId: string;
+      targetPeerId: string;
+      ok: boolean;
+      summary: string;
       error?: string;
     };

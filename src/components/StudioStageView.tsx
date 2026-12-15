@@ -7,7 +7,6 @@ import {
   Circle,
   Square,
   Flag,
-  Send,
   Volume2,
   Upload,
   Download,
@@ -30,6 +29,9 @@ import {
 import { downloadTextFile } from '../engine/runtimeBridge';
 import type {
   ChatMessage,
+  DirectorActionPayload,
+  DirectorPermissions,
+  DirectorStateSnapshot,
   KnockRequest,
   MarkerCategory,
   MediaSourceItem,
@@ -38,12 +40,16 @@ import type {
   QualityPresetId,
   RecordingState,
   SoundPad,
+  StreamChatMessage,
+  StreamChatPlatform,
   StudioMarker,
   StudioSession,
 } from '../core/types';
 import { QUALITY_PRESETS } from '../core/types';
 import { useBroadcastStore } from '../stores/useBroadcastStore';
 import { useRtmpStore } from '../stores/useRtmpStore';
+import { useStreamChatStore } from '../stores/useStreamChatStore';
+import { AutomationMcpPanel } from './AutomationMcpPanel';
 import { EffectsPanel } from './EffectsPanel';
 import { KnockBanner } from './KnockBanner';
 import { MySourcesPopover } from './MySourcesPopover';
@@ -51,8 +57,17 @@ import { OverlaysPanel } from './OverlaysPanel';
 import { ProgramStageCanvas } from './ProgramStageCanvas';
 import { RtmpPanel } from './RtmpPanel';
 import { SceneBar } from './SceneBar';
+import { UnifiedLiveChatPanel } from './UnifiedLiveChatPanel';
 
-type ConsoleTab = 'peers' | 'effects' | 'overlays' | 'rtmp' | 'markers' | 'soundboard' | 'chat';
+type ConsoleTab =
+  | 'peers'
+  | 'effects'
+  | 'overlays'
+  | 'rtmp'
+  | 'markers'
+  | 'soundboard'
+  | 'chat'
+  | 'automation';
 
 interface StudioStageViewProps {
   session: StudioSession | null;
@@ -60,6 +75,10 @@ interface StudioStageViewProps {
   roomTitle: string;
   roomCode: string;
   role: PeerRole;
+  isManagerMode?: boolean;
+  managerPermissions?: DirectorPermissions;
+  remoteDirectorSnapshot?: DirectorStateSnapshot | null;
+  onDispatchDirectorAction?: (action: DirectorActionPayload) => void;
   qualityPreset: QualityPresetId;
   localSources: MediaSourceItem[];
   allSources: MediaSourceItem[];
@@ -96,6 +115,10 @@ interface StudioStageViewProps {
   onUploadPadFile: (padId: string, file: File) => void;
   onUpdatePadVolume: (padId: string, volume: number) => void;
   onSendChat: (text: string) => void;
+  onConnectStreamChat: (platform: StreamChatPlatform, target: string) => void;
+  onDisconnectStreamChat: (platform: StreamChatPlatform) => void;
+  onPinChatMessage: (message: StreamChatMessage | null) => void;
+  onToggleChatSceneSource: (enabled: boolean) => void;
   onOpenConnectModal: () => void;
   onDisconnectPeer: (peerId: string) => void;
   onOpenVault: () => void;
@@ -109,6 +132,10 @@ export const StudioStageView: React.FC<StudioStageViewProps> = ({
   roomTitle,
   roomCode,
   role,
+  isManagerMode = false,
+  managerPermissions,
+  remoteDirectorSnapshot,
+  onDispatchDirectorAction,
   qualityPreset,
   localSources,
   allSources,
@@ -145,6 +172,10 @@ export const StudioStageView: React.FC<StudioStageViewProps> = ({
   onUploadPadFile,
   onUpdatePadVolume,
   onSendChat,
+  onConnectStreamChat,
+  onDisconnectStreamChat,
+  onPinChatMessage,
+  onToggleChatSceneSource,
   onOpenConnectModal,
   onDisconnectPeer,
   onOpenVault,
@@ -153,7 +184,6 @@ export const StudioStageView: React.FC<StudioStageViewProps> = ({
   const [sourcesMenuOpen, setSourcesMenuOpen] = useState(false);
   const [markerCategory, setMarkerCategory] = useState<MarkerCategory>('Highlight');
   const [markerText, setMarkerText] = useState('');
-  const [chatInput, setChatInput] = useState('');
 
   // Broadcast Store selectors
   const scenes = useBroadcastStore((s) => s.scenes);
@@ -165,6 +195,8 @@ export const StudioStageView: React.FC<StudioStageViewProps> = ({
   const tickerText = useBroadcastStore((s) => s.tickerText);
   const showBugEnabled = useBroadcastStore((s) => s.showBugEnabled);
 
+  const localPinnedChatMessage = useStreamChatStore((s) => s.pinnedMessage);
+  const localStreamChatCount = useStreamChatStore((s) => s.messages.length);
   const isLiveRtmp = useRtmpStore((s) => s.isLive);
 
   const activeScene = useMemo(
@@ -183,10 +215,23 @@ export const StudioStageView: React.FC<StudioStageViewProps> = ({
 
   const hostPeer = useMemo(() => peers.find((p) => p.role === 'host') || peers[0] || null, [peers]);
 
-  const isRecording = recordingState === 'recording';
-  const isCountdown = recordingState === 'countdown';
+  const effectiveRecordingState = isManagerMode
+    ? (remoteDirectorSnapshot?.recordingState ?? recordingState)
+    : recordingState;
+  const effectiveLiveRtmp = isManagerMode
+    ? Boolean(remoteDirectorSnapshot?.isLiveRtmp)
+    : isLiveRtmp;
+  const isRecording = effectiveRecordingState === 'recording';
+  const isCountdown = effectiveRecordingState === 'countdown';
   const preset = QUALITY_PRESETS[qualityPreset];
   const connectedPeersCount = peers.filter((p) => p.connectionState === 'connected').length;
+
+  const canDirectorProduction = role === 'host' || (isManagerMode && Boolean(managerPermissions?.production));
+  const canDirectorInteraction = role === 'host' || (isManagerMode && Boolean(managerPermissions?.interaction));
+  const canDirectorLifecycle = role === 'host' || (isManagerMode && Boolean(managerPermissions?.lifecycle));
+  const totalChatCount =
+    chatMessages.length +
+    (isManagerMode ? (remoteDirectorSnapshot?.streamMessages.length ?? 0) : localStreamChatCount);
 
   const consoleTabs: Array<{ id: ConsoleTab; label: string }> =
     role === 'host'
@@ -197,27 +242,30 @@ export const StudioStageView: React.FC<StudioStageViewProps> = ({
           { id: 'rtmp', label: isLiveRtmp ? 'RTMP*' : 'RTMP' },
           { id: 'markers', label: `Marks (${markers.length})` },
           { id: 'soundboard', label: 'Pads' },
-          { id: 'chat', label: `Chat (${chatMessages.length})` },
+          { id: 'chat', label: `Chat (${totalChatCount})` },
+          { id: 'automation', label: 'Automation' },
         ]
-      : [
-          { id: 'peers', label: `Sync (${peers.length})` },
-          { id: 'effects', label: 'Effects' },
-          { id: 'markers', label: `Marks (${markers.length})` },
-          { id: 'soundboard', label: 'Pads' },
-          { id: 'chat', label: `Chat (${chatMessages.length})` },
-        ];
+      : isManagerMode
+        ? [
+            { id: 'peers', label: `Sync (${peers.length})` },
+            { id: 'overlays', label: 'Overlays' },
+            { id: 'effects', label: 'Effects' },
+            { id: 'markers', label: `Marks (${markers.length})` },
+            { id: 'soundboard', label: 'Pads' },
+            { id: 'chat', label: `Chat (${totalChatCount})` },
+          ]
+        : [
+            { id: 'peers', label: `Sync (${peers.length})` },
+            { id: 'effects', label: 'Effects' },
+            { id: 'markers', label: `Marks (${markers.length})` },
+            { id: 'soundboard', label: 'Pads' },
+            { id: 'chat', label: `Chat (${chatMessages.length})` },
+          ];
 
   const handleMarkerSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     onDropMarker(markerCategory, markerText.trim() || `${markerCategory} point`);
     setMarkerText('');
-  };
-
-  const handleChatSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!chatInput.trim()) return;
-    onSendChat(chatInput.trim());
-    setChatInput('');
   };
 
   const handleExportMarkersCsv = () => {
@@ -259,7 +307,11 @@ export const StudioStageView: React.FC<StudioStageViewProps> = ({
                   </h2>
                   <span className="text-slate-300 dark:text-[#394150]" aria-hidden="true">/</span>
                   <span className="text-xs font-mono text-slate-500 dark:text-[#8B95A5] whitespace-nowrap">
-                    {role === 'host' ? `Host Director · Room ${roomCode}` : 'Guest Node · Program Return'}
+                    {role === 'host'
+                      ? `Host Director · Room ${roomCode}`
+                      : isManagerMode
+                        ? `Co-Director (Manager) · Room ${roomCode}`
+                        : 'Guest Node · Program Return'}
                   </span>
                 </div>
                 <p className="text-xs font-mono tabular-nums text-slate-500 dark:text-[#8B95A5] mt-0.5">
@@ -288,7 +340,7 @@ export const StudioStageView: React.FC<StudioStageViewProps> = ({
               </div>
             )}
 
-            {/* Live Program Stage Canvas (Host Owner-Paired Scene OR Guest Program Return) */}
+            {/* Live Program Stage Canvas (Host Owner-Paired Scene OR Guest/Manager Program Return) */}
             {activeScene && (
               <ProgramStageCanvas
                 localRole={role}
@@ -300,19 +352,31 @@ export const StudioStageView: React.FC<StudioStageViewProps> = ({
                 hostProgramReturnStream={hostPeer?.programReturnStream || null}
                 hostDisplayName={hostPeer?.displayName}
                 activeLowerThird={activeLowerThird}
+                pinnedChatMessage={role === 'host' ? localPinnedChatMessage : null}
                 tickerEnabled={tickerEnabled}
                 tickerText={tickerText}
                 showBugEnabled={showBugEnabled}
                 isRecording={isRecording}
-                isLiveRtmp={isLiveRtmp}
+                isLiveRtmp={effectiveLiveRtmp}
                 getLocalAudioDb={getAudioLevelDb}
                 micMuted={micMuted}
               />
             )}
           </div>
 
-          {/* Host OBS-Style Scene Switcher & Camera/Screen-Aware Template Deck */}
-          {role === 'host' && <SceneBar allSources={allSources} />}
+          {/* Host or Manager Co-Director Scene Switcher & Layout Deck */}
+          {(role === 'host' || isManagerMode) && (
+            <SceneBar
+              allSources={allSources}
+              isManagerMode={isManagerMode}
+              canEditProduction={canDirectorProduction}
+              remoteScenes={remoteDirectorSnapshot?.scenes}
+              remoteActiveSceneId={remoteDirectorSnapshot?.activeSceneId}
+              remoteTransitionMode={remoteDirectorSnapshot?.transitionMode}
+              remoteSources={remoteDirectorSnapshot?.sources}
+              onDispatchDirectorAction={onDispatchDirectorAction}
+            />
+          )}
         </div>
 
         {/* Right: Docked Studio Control Console */}
@@ -502,13 +566,27 @@ export const StudioStageView: React.FC<StudioStageViewProps> = ({
             {/* TAB 2: ON-DEVICE GOOGLE MEET-STYLE VIDEO & AUDIO EFFECTS */}
             {consoleTab === 'effects' && <EffectsPanel localCameras={localCameras} />}
 
-            {/* TAB 3: BROADCAST OVERLAYS (HOST) */}
-            {consoleTab === 'overlays' && role === 'host' && <OverlaysPanel />}
+            {/* TAB 3: BROADCAST OVERLAYS (HOST & MANAGER CO-DIRECTOR) */}
+            {consoleTab === 'overlays' && (role === 'host' || isManagerMode) && (
+              <OverlaysPanel
+                isManagerMode={isManagerMode}
+                canEditProduction={canDirectorProduction}
+                remoteLowerThirds={remoteDirectorSnapshot?.lowerThirds}
+                remoteActiveLowerThirdId={remoteDirectorSnapshot?.activeLowerThirdId}
+                remoteTickerEnabled={remoteDirectorSnapshot?.tickerEnabled}
+                remoteTickerText={remoteDirectorSnapshot?.tickerText}
+                remoteShowBugEnabled={remoteDirectorSnapshot?.showBugEnabled}
+                onDispatchDirectorAction={onDispatchDirectorAction}
+              />
+            )}
 
             {/* TAB 4: RTMP MULTISTREAM (HOST) */}
             {consoleTab === 'rtmp' && role === 'host' && (
               <RtmpPanel onStartStream={onStartRtmp} onStopStream={onStopRtmp} />
             )}
+
+            {/* TAB 8: AUTOMATION & MCP SERVER (HOST) */}
+            {consoleTab === 'automation' && role === 'host' && <AutomationMcpPanel />}
 
             {/* TAB 5: LIVE TIMESTAMP MARKERS */}
             {consoleTab === 'markers' && (
@@ -710,61 +788,32 @@ export const StudioStageView: React.FC<StudioStageViewProps> = ({
               </div>
             )}
 
-            {/* TAB 7: SERVERLESS P2P STUDIO CHAT */}
+            {/* TAB 7: UNIFIED STUDIO + TWITCH + YOUTUBE LIVE CHAT */}
             {consoleTab === 'chat' && (
-              <div className="flex flex-col h-full min-h-[260px]">
-                <div className="flex-1 space-y-3 overflow-y-auto pr-1 mb-3">
-                  {chatMessages.length === 0 ? (
-                    <div className="py-8 px-4 text-center rounded-lg border border-dashed border-slate-200 dark:border-[#262B34]">
-                      <p className="text-sm font-medium text-slate-800 dark:text-[#F2F4F8]">
-                        Direct P2P Studio Chat
-                      </p>
-                      <p className="text-xs text-slate-500 dark:text-[#8B95A5] mt-1">
-                        Messages travel directly over encrypted WebRTC DataChannels.
-                      </p>
-                    </div>
-                  ) : (
-                    chatMessages.map((msg) => (
-                      <div key={msg.id} className="space-y-0.5">
-                        <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-[#8B95A5]">
-                          <span className="font-medium text-slate-800 dark:text-[#F2F4F8]">
-                            {msg.senderName} · {msg.role === 'host' ? 'Host' : 'Guest'}
-                          </span>
-                          <span className="font-mono tabular-nums">
-                            {new Date(msg.timestamp).toLocaleTimeString([], {
-                              hour: '2-digit',
-                              minute: '2-digit',
-                            })}
-                          </span>
-                        </div>
-                        <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed bg-slate-50 dark:bg-[#191D24] px-3 py-2 rounded-md border border-slate-200/70 dark:border-[#262B34]">
-                          {msg.text}
-                        </p>
-                      </div>
-                    ))
-                  )}
-                </div>
-
-                <form
-                  onSubmit={handleChatSubmit}
-                  className="flex gap-2 pt-2 border-t border-slate-100 dark:border-[#262B34]"
-                >
-                  <input
-                    type="text"
-                    value={chatInput}
-                    onChange={(e) => setChatInput(e.target.value)}
-                    placeholder="Send studio note..."
-                    className="flex-1 min-w-0 px-3 py-2 text-xs rounded-md border border-slate-200 dark:border-[#262B34] bg-slate-50 dark:bg-[#0E1013] text-slate-900 dark:text-[#F2F4F8]"
-                  />
-                  <button
-                    type="submit"
-                    aria-label="Send message"
-                    className="px-3 py-2 rounded-md bg-slate-900 dark:bg-[#F2F4F8] text-white dark:text-[#0E1013] hover:opacity-90 shrink-0 cursor-pointer"
-                  >
-                    <Send className="w-3.5 h-3.5" />
-                  </button>
-                </form>
-              </div>
+              <UnifiedLiveChatPanel
+                studioMessages={chatMessages}
+                onSendStudioChat={onSendChat}
+                canManageStreamChat={role === 'host' || (isManagerMode && canDirectorInteraction)}
+                canPinOnAir={role === 'host' || (isManagerMode && canDirectorInteraction)}
+                isManagerMode={isManagerMode}
+                remoteStreamChat={
+                  remoteDirectorSnapshot
+                    ? {
+                        twitchChannel: remoteDirectorSnapshot.twitchChannel,
+                        twitchState: remoteDirectorSnapshot.twitchState,
+                        youtubeTarget: remoteDirectorSnapshot.youtubeTarget,
+                        youtubeState: remoteDirectorSnapshot.youtubeState,
+                        chatSceneSourceEnabled: remoteDirectorSnapshot.chatSceneSourceEnabled,
+                        pinnedMessage: remoteDirectorSnapshot.pinnedChatMessage,
+                        recentMessages: remoteDirectorSnapshot.streamMessages,
+                      }
+                    : undefined
+                }
+                onConnectStreamChat={onConnectStreamChat}
+                onDisconnectStreamChat={onDisconnectStreamChat}
+                onPinChatMessage={onPinChatMessage}
+                onToggleChatSceneSource={onToggleChatSceneSource}
+              />
             )}
           </div>
         </aside>
@@ -834,9 +883,18 @@ export const StudioStageView: React.FC<StudioStageViewProps> = ({
           {!isRecording ? (
             <button
               type="button"
-              disabled={isCountdown}
-              onClick={onStartRecording}
-              className="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-semibold rounded-md bg-[#E11D48] hover:bg-[#BE123C] text-white transition-colors whitespace-nowrap shrink-0 disabled:opacity-50 cursor-pointer"
+              disabled={isCountdown || !canDirectorLifecycle}
+              title={
+                !canDirectorLifecycle
+                  ? 'Host has locked recording lifecycle for Managers'
+                  : undefined
+              }
+              onClick={() =>
+                isManagerMode
+                  ? onDispatchDirectorAction?.({ kind: 'lifecycle:start_recording' })
+                  : onStartRecording()
+              }
+              className="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-semibold rounded-md bg-[#E11D48] hover:bg-[#BE123C] text-white transition-colors whitespace-nowrap shrink-0 disabled:opacity-45 cursor-pointer"
             >
               <Circle className="w-3.5 h-3.5 fill-current" />
               <span>{isCountdown ? `Starting (${countdownSeconds})` : 'Record ISO'}</span>
@@ -844,8 +902,13 @@ export const StudioStageView: React.FC<StudioStageViewProps> = ({
           ) : (
             <button
               type="button"
-              onClick={onStopRecording}
-              className="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-semibold rounded-md bg-[#E11D48] hover:bg-[#BE123C] text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              disabled={!canDirectorLifecycle}
+              onClick={() =>
+                isManagerMode
+                  ? onDispatchDirectorAction?.({ kind: 'lifecycle:stop_recording' })
+                  : onStopRecording()
+              }
+              className="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-semibold rounded-md bg-[#E11D48] hover:bg-[#BE123C] text-white transition-colors whitespace-nowrap shrink-0 disabled:opacity-45 cursor-pointer"
             >
               <Square className="w-3.5 h-3.5 fill-current" />
               <span>Stop Recording</span>

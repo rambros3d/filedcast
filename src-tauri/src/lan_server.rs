@@ -6,13 +6,14 @@
 //! tablets, and laptops on the same Wi-Fi/Ethernet can join without touching the internet.
 
 use axum::{
+    body::Bytes,
     extract::{
         ws::{Message, WebSocket, WebSocketUpgrade},
-        State as AxumState,
+        ConnectInfo, State as AxumState,
     },
-    http::{header, StatusCode, Uri},
+    http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode, Uri},
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{get, post},
     Json, Router,
 };
 use futures_util::{SinkExt, StreamExt};
@@ -21,10 +22,13 @@ use serde_json::{json, Value};
 use std::{
     collections::HashMap,
     net::SocketAddr,
-    sync::Arc,
-    time::{SystemTime, UNIX_EPOCH},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc,
+    },
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use tauri::AppHandle;
+use tauri::{AppHandle, Emitter};
 use tokio::sync::{mpsc, oneshot, Mutex, RwLock};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -82,6 +86,10 @@ struct BeaconHub {
 struct ServerShared {
     app: AppHandle,
     hub: RwLock<BeaconHub>,
+    mcp_enabled: RwLock<bool>,
+    mcp_token: RwLock<String>,
+    pending_mcp: Mutex<HashMap<String, oneshot::Sender<Option<Value>>>>,
+    mcp_seq: AtomicU64,
 }
 
 struct RunningServer {
@@ -94,6 +102,7 @@ struct RunningServer {
 #[derive(Default)]
 pub struct LanServerManager {
     inner: Mutex<Option<RunningServer>>,
+    mcp_config: Mutex<(bool, String)>,
 }
 
 fn now_ms() -> u64 {
@@ -155,21 +164,35 @@ impl LanServerManager {
             .port();
         let lan_ip = detect_lan_ip();
 
+        let (saved_mcp_enabled, saved_mcp_token) = {
+            let cfg = self.mcp_config.lock().await;
+            (cfg.0, cfg.1.clone())
+        };
+
         let shared = Arc::new(ServerShared {
             app,
             hub: RwLock::new(BeaconHub::default()),
+            mcp_enabled: RwLock::new(saved_mcp_enabled),
+            mcp_token: RwLock::new(saved_mcp_token),
+            pending_mcp: Mutex::new(HashMap::new()),
+            mcp_seq: AtomicU64::new(1),
         });
 
         let router = Router::new()
             .route("/ws/lan-beacon", get(ws_lan_beacon))
             .route("/api/health", get(api_health))
+            .route("/mcp", post(api_mcp_handler))
             .fallback(get(serve_embedded_asset))
             .with_state(shared.clone());
 
         let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
 
         tokio::spawn(async move {
-            let server = axum::serve(listener, router).with_graceful_shutdown(async {
+            let server = axum::serve(
+                listener,
+                router.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .with_graceful_shutdown(async {
                 let _ = shutdown_rx.await;
             });
             if let Err(err) = server.await {
@@ -214,6 +237,35 @@ impl LanServerManager {
             build_status(false, 0, &lan_ip, 0, 0)
         }
     }
+
+    pub async fn configure_mcp(&self, enabled: bool, token: String) -> Result<bool, String> {
+        {
+            let mut cfg = self.mcp_config.lock().await;
+            *cfg = (enabled, token.clone());
+        }
+        let guard = self.inner.lock().await;
+        if let Some(running) = guard.as_ref() {
+            *running.shared.mcp_enabled.write().await = enabled;
+            *running.shared.mcp_token.write().await = token;
+            Ok(true)
+        } else if enabled {
+            Err("Start the embedded LAN server first to expose the local MCP endpoint.".to_string())
+        } else {
+            Ok(false)
+        }
+    }
+
+    pub async fn respond_mcp(&self, request_id: String, response: Option<Value>) -> Result<bool, String> {
+        let guard = self.inner.lock().await;
+        if let Some(running) = guard.as_ref() {
+            let mut pending = running.shared.pending_mcp.lock().await;
+            if let Some(tx) = pending.remove(&request_id) {
+                let _ = tx.send(response);
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
 }
 
 fn build_status(
@@ -250,13 +302,202 @@ fn build_status(
 
 async fn api_health(AxumState(shared): AxumState<Arc<ServerShared>>) -> Json<Value> {
     let hub = shared.hub.read().await;
+    let mcp_enabled = *shared.mcp_enabled.read().await;
     Json(json!({
         "status": "ok",
         "embedded": true,
         "beaconPeers": hub.peers.len(),
         "activeRooms": hub.rooms.len(),
+        "mcpEnabled": mcp_enabled,
         "ffmpegAvailable": false
     }))
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff: u8 = 0;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn is_loopback_origin(origin: &str) -> bool {
+    let lower = origin.to_ascii_lowercase();
+    lower.starts_with("http://127.0.0.1")
+        || lower.starts_with("http://localhost")
+        || lower.starts_with("http://[::1]")
+        || lower.starts_with("https://127.0.0.1")
+        || lower.starts_with("https://localhost")
+}
+
+/// Local-only Streamable HTTP MCP endpoint (`POST /mcp`).
+/// Enforces loopback socket binding, rejects non-loopback Origin headers,
+/// and validates the ephemeral session Bearer token in constant time.
+async fn api_mcp_handler(
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    AxumState(shared): AxumState<Arc<ServerShared>>,
+    body: Bytes,
+) -> Response {
+    if !addr.ip().is_loopback() {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "jsonrpc": "2.0",
+                "id": null,
+                "error": { "code": -32003, "message": "MCP endpoint is restricted to local loopback clients (127.0.0.1 / ::1)." }
+            })),
+        )
+            .into_response();
+    }
+
+    if let Some(origin_val) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
+        if !is_loopback_origin(origin_val) {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({
+                    "jsonrpc": "2.0",
+                    "id": null,
+                    "error": { "code": -32003, "message": "Cross-origin browser access to local MCP is not permitted." }
+                })),
+            )
+                .into_response();
+        }
+    }
+
+    let enabled = *shared.mcp_enabled.read().await;
+    let expected_token = shared.mcp_token.read().await.clone();
+    if !enabled || expected_token.is_empty() {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({
+                "jsonrpc": "2.0",
+                "id": null,
+                "error": { "code": -32000, "message": "Fieldcast MCP Server is disabled. Enable it in Studio -> Automation." }
+            })),
+        )
+            .into_response();
+    }
+
+    let auth_header = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let provided_token = auth_header.strip_prefix("Bearer ").unwrap_or("").trim();
+    if provided_token.is_empty() || !constant_time_eq(provided_token.as_bytes(), expected_token.as_bytes()) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({
+                "jsonrpc": "2.0",
+                "id": null,
+                "error": { "code": -32001, "message": "Unauthorized: invalid or missing Bearer token." }
+            })),
+        )
+            .into_response();
+    }
+
+    if body.len() > 512 * 1024 {
+        return (
+            StatusCode::PAYLOAD_TOO_LARGE,
+            Json(json!({
+                "jsonrpc": "2.0",
+                "id": null,
+                "error": { "code": -32600, "message": "MCP request payload exceeds 512KB limit." }
+            })),
+        )
+            .into_response();
+    }
+
+    let Ok(payload) = serde_json::from_slice::<Value>(&body) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "jsonrpc": "2.0",
+                "id": null,
+                "error": { "code": -32700, "message": "Invalid JSON-RPC 2.0 payload." }
+            })),
+        )
+            .into_response();
+    };
+
+    if payload.get("jsonrpc").and_then(|v| v.as_str()) != Some("2.0")
+        || payload.get("method").and_then(|v| v.as_str()).is_none()
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "jsonrpc": "2.0",
+                "id": payload.get("id").cloned().unwrap_or(Value::Null),
+                "error": { "code": -32600, "message": "Invalid JSON-RPC 2.0 request envelope." }
+            })),
+        )
+            .into_response();
+    }
+
+    let seq = shared.mcp_seq.fetch_add(1, Ordering::Relaxed);
+    let request_id = format!("mcp-rust-{}-{seq}", now_ms());
+    let (tx, rx) = oneshot::channel::<Option<Value>>();
+
+    {
+        let mut pending = shared.pending_mcp.lock().await;
+        pending.insert(request_id.clone(), tx);
+    }
+
+    let emit_result = shared.app.emit(
+        "mcp:request",
+        json!({
+            "requestId": request_id,
+            "payload": payload,
+        }),
+    );
+
+    if emit_result.is_err() {
+        let mut pending = shared.pending_mcp.lock().await;
+        pending.remove(&request_id);
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({
+                "jsonrpc": "2.0",
+                "id": Value::Null,
+                "error": { "code": -32000, "message": "Failed to dispatch MCP request to Studio host." }
+            })),
+        )
+            .into_response();
+    }
+
+    let session_header = headers
+        .get("mcp-session-id")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| "fieldcast-local".to_string());
+
+    match tokio::time::timeout(Duration::from_secs(12), rx).await {
+        Ok(Ok(None)) => StatusCode::ACCEPTED.into_response(),
+        Ok(Ok(Some(reply))) => {
+            let mut resp = (StatusCode::OK, Json(reply)).into_response();
+            if let Ok(hv) = HeaderValue::from_str(&session_header) {
+                resp.headers_mut()
+                    .insert(HeaderName::from_static("mcp-session-id"), hv);
+            }
+            resp
+        }
+        _ => {
+            let mut pending = shared.pending_mcp.lock().await;
+            pending.remove(&request_id);
+            (
+                StatusCode::GATEWAY_TIMEOUT,
+                Json(json!({
+                    "jsonrpc": "2.0",
+                    "id": Value::Null,
+                    "error": { "code": -32002, "message": "Fieldcast Studio host did not respond to MCP request in time." }
+                })),
+            )
+                .into_response()
+        }
+    }
 }
 
 /// Strictly confined static SPA asset handler using Tauri's compiled AssetResolver.
@@ -541,6 +782,14 @@ async fn handle_ws_connection(socket: WebSocket, shared: Arc<ServerShared>) {
                 let runtime_mode = msg.get("runtimeMode").and_then(|v| v.as_str());
                 let supported_protocols = extract_protocols(&msg, "supportedProtocols");
                 let iroh_ticket = msg.get("irohTicket").and_then(|v| v.as_str());
+                let requested_manager = msg
+                    .get("requestedManager")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let manager_token = msg
+                    .get("managerToken")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.chars().take(128).collect::<String>());
 
                 if room_code.is_empty() || peer_id.is_empty() {
                     continue;
@@ -587,6 +836,8 @@ async fn handle_ws_connection(socket: WebSocket, shared: Arc<ServerShared>) {
                             "runtimeMode": runtime_mode,
                             "supportedProtocols": supported_protocols,
                             "irohTicket": iroh_ticket,
+                            "requestedManager": requested_manager,
+                            "managerToken": manager_token,
                         })
                         .to_string(),
                     );
@@ -613,6 +864,8 @@ async fn handle_ws_connection(socket: WebSocket, shared: Arc<ServerShared>) {
                             "runtimeMode": runtime_mode,
                             "supportedProtocols": supported_protocols,
                             "irohTicket": iroh_ticket,
+                            "requestedManager": requested_manager,
+                            "managerToken": manager_token,
                         })
                         .to_string(),
                     );

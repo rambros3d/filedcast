@@ -21,7 +21,10 @@ export const KnockBanner: React.FC<KnockBannerProps> = ({ knocks, onAdmit, onDec
         <BellRing className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
         <div className="min-w-0">
           <div className="text-xs font-semibold text-slate-900 dark:text-[#F2F4F8] flex flex-wrap items-center gap-x-2 gap-y-0.5">
-            <span>{knocks[0].displayName} wants to join Studio</span>
+            <span>
+              {knocks[0].displayName} wants to join Studio
+              {knocks[0].requestedManager ? ' as Manager' : ''}
+            </span>
             <span className="text-slate-400 dark:text-[#556070]" aria-hidden="true">·</span>
             <span className="font-mono font-normal text-[11px] text-slate-600 dark:text-[#A0AAB8]">
               {knocks[0].sourceSummary}
@@ -57,7 +60,7 @@ export const KnockBanner: React.FC<KnockBannerProps> = ({ knocks, onAdmit, onDec
           className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#16A34A] hover:bg-[#15803D] text-white text-xs font-semibold transition-colors cursor-pointer"
         >
           <UserCheck className="w-3.5 h-3.5" />
-          Admit Guest
+          {knocks[0].requestedManager ? 'Admit Manager' : 'Admit Guest'}
         </button>
       </div>
     </div>

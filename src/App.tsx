@@ -3,6 +3,9 @@ import { UserPlus } from 'lucide-react';
 import {
   QUALITY_PRESETS,
   type ChatMessage,
+  type DirectorActionPayload,
+  type DirectorSourceDescriptor,
+  type DirectorStateSnapshot,
   type KnockRequest,
   type LanAnnouncement,
   type LanServerStatusSnapshot,
@@ -18,6 +21,8 @@ import {
   type RecordingState,
   type SoundPad,
   type StoredChunk,
+  type StreamChatMessage,
+  type StreamChatPlatform,
   type StudioCommand,
   type StudioMarker,
   type StudioSession,
@@ -30,6 +35,8 @@ import {
   IrohSignalBridge,
   type IrohSignalStatusSnapshot,
 } from './engine/irohWasmSignaling';
+import { LiveChatCanvasSource } from './engine/liveChatCanvasSource';
+import { McpHostBridgeClient } from './engine/mcpRegistry';
 import { ProgramCompositor } from './engine/programCompositor';
 import { RoomSignalingService } from './engine/roomSignaling';
 import { RtmpBridgeClient } from './engine/rtmpClient';
@@ -40,12 +47,20 @@ import {
   isTauriRuntime,
   listenTauriEvent,
 } from './engine/runtimeBridge';
+import { StreamChatEngine } from './engine/streamChatEngine';
+import {
+  executeStudioControlAction,
+  isValidDirectorAction,
+  type ControlBusRuntimeContext,
+} from './engine/studioControlBus';
 import { VideoEffectPipeline } from './engine/videoEffects';
 import { useBroadcastStore } from './stores/useBroadcastStore';
 import { useDirectorStore } from './stores/useDirectorStore';
 import { createDefaultVideoSettings, isVideoEffectActive, useEffectsStore } from './stores/useEffectsStore';
+import { useGovernanceStore } from './stores/useGovernanceStore';
 import { useNetworkStore } from './stores/useNetworkStore';
 import { useRtmpStore } from './stores/useRtmpStore';
+import { useStreamChatStore } from './stores/useStreamChatStore';
 import { ConnectPeerModal } from './components/ConnectPeerModal';
 import { GreenRoomView } from './components/GreenRoomView';
 import { GuestCallView } from './components/GuestCallView';
@@ -75,14 +90,22 @@ function makeRoomCode(): string {
   return code;
 }
 
-function getInviteParamsFromUrl(): { roomCode: string | null; irohTicket: string | null } {
-  if (typeof window === 'undefined') return { roomCode: null, irohTicket: null };
+function getInviteParamsFromUrl(): {
+  roomCode: string | null;
+  irohTicket: string | null;
+  managerToken: string | null;
+} {
+  if (typeof window === 'undefined') {
+    return { roomCode: null, irohTicket: null, managerToken: null };
+  }
   const params = new URLSearchParams(window.location.search);
   const join = (params.get('join') || params.get('room'))?.trim();
   const iroh = params.get('iroh')?.trim();
+  const mgr = params.get('mgr')?.trim();
   return {
     roomCode: join ? join.toUpperCase() : null,
     irohTicket: iroh && iroh.length > 16 ? iroh : null,
+    managerToken: mgr && mgr.length >= 8 ? mgr : null,
   };
 }
 
@@ -156,6 +179,10 @@ export default function App() {
   const [pendingIrohHostTicket, setPendingIrohHostTicket] = useState<string | null>(
     initialInvite.irohTicket
   );
+  const [pendingManagerToken, setPendingManagerToken] = useState<string | null>(
+    initialInvite.managerToken
+  );
+  const [chatSceneStream, setChatSceneStream] = useState<MediaStream | null>(null);
 
   // Hardware & Multi-Source Local Streams
   const [cameras, setCameras] = useState<MediaDeviceInfo[]>([]);
@@ -222,6 +249,24 @@ export default function App() {
   const setRtmpLiveState = useRtmpStore((s) => s.setLiveState);
   const setFfmpegAvailable = useRtmpStore((s) => s.setFfmpegAvailable);
 
+  // Governance (Remote Managers & Local MCP Server) + Live Viewer Chat Stores
+  const managerPeerIds = useGovernanceStore((s) => s.managerPeerIds);
+  const managerPermissions = useGovernanceStore((s) => s.managerPermissions);
+  const remoteControlPaused = useGovernanceStore((s) => s.remoteControlPaused);
+  const mcpEnabled = useGovernanceStore((s) => s.mcpEnabled);
+  const mcpToken = useGovernanceStore((s) => s.mcpToken);
+  const isLocalManager = useGovernanceStore((s) => s.isLocalManager);
+  const grantedManagerPermissions = useGovernanceStore((s) => s.grantedManagerPermissions);
+  const remoteDirectorSnapshot = useGovernanceStore((s) => s.remoteDirectorSnapshot);
+
+  const streamChatMessages = useStreamChatStore((s) => s.messages);
+  const pinnedChatMessage = useStreamChatStore((s) => s.pinnedMessage);
+  const chatSceneSourceEnabled = useStreamChatStore((s) => s.chatSceneSourceEnabled);
+  const twitchChannel = useStreamChatStore((s) => s.twitchChannel);
+  const twitchState = useStreamChatStore((s) => s.twitchState);
+  const youtubeTarget = useStreamChatStore((s) => s.youtubeTarget);
+  const youtubeState = useStreamChatStore((s) => s.youtubeState);
+
   // Mutable Engine Refs
   const audioBusRef = useRef<StudioAudioBus | null>(null);
   const signalRef = useRef<RoomSignalingService | null>(null);
@@ -230,6 +275,9 @@ export default function App() {
   const compositorRef = useRef<ProgramCompositor | null>(null);
   const rtmpClientRef = useRef<RtmpBridgeClient | null>(null);
   const recorderRef = useRef<DualTrackLocalRecorder | null>(null);
+  const streamChatEngineRef = useRef<StreamChatEngine | null>(null);
+  const chatCanvasRef = useRef<LiveChatCanvasSource | null>(null);
+  const mcpBridgeRef = useRef<McpHostBridgeClient | null>(null);
   const videoPipelinesRef = useRef<Map<string, VideoEffectPipeline>>(new Map());
   const primaryRawStreamRef = useRef<MediaStream | null>(null);
   const localSourcesRef = useRef<MediaSourceItem[]>([]);
@@ -239,6 +287,13 @@ export default function App() {
   const displayNameRef = useRef(displayName);
   const roleRef = useRef(role);
   const pendingIrohHostTicketRef = useRef<string | null>(pendingIrohHostTicket);
+  const pendingManagerTokenRef = useRef<string | null>(pendingManagerToken);
+  const directorSnapshotVersionRef = useRef(0);
+  const syncedManagersRef = useRef<Set<string>>(new Set());
+  const getControlBusContextRef = useRef<() => ControlBusRuntimeContext>(() => {
+    throw new Error('ControlBus not initialized');
+  });
+  const broadcastDirectorSnapshotRef = useRef<() => void>(() => {});
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   activeSessionRef.current = activeSession;
@@ -247,6 +302,7 @@ export default function App() {
   displayNameRef.current = displayName;
   roleRef.current = role;
   pendingIrohHostTicketRef.current = pendingIrohHostTicket;
+  pendingManagerTokenRef.current = pendingManagerToken;
 
   const getAudioLevelDb = useCallback(
     () => audioBusRef.current?.getAudioLevelDb() ?? -60,
@@ -266,6 +322,7 @@ export default function App() {
   const handleSwitchRole = useCallback(
     (next: PeerRole) => {
       setRole(next);
+      useGovernanceStore.getState().resetRemoteManagerSession();
       setDisplayName((cur) => {
         if (next === 'host' && cur === 'Studio Guest') return 'Studio Host';
         if (next === 'guest' && cur === 'Studio Host') return 'Studio Guest';
@@ -309,6 +366,8 @@ export default function App() {
       const sourceIds = target ? target.sources.map((s) => s.sourceId) : [];
       meshRef.current?.disconnectPeer(peerId);
       useDirectorStore.getState().clearPeerOverrides(peerId, sourceIds);
+      useGovernanceStore.getState().setPeerManager(peerId, false);
+      syncedManagersRef.current.delete(peerId);
       notify(target ? `Disconnected ${target.displayName}.` : 'Disconnected peer.');
     },
     [notify, peers]
@@ -319,7 +378,9 @@ export default function App() {
       meshRef.current?.disconnectPeer(p.peerId);
     }
     useDirectorStore.getState().resetAll();
+    useGovernanceStore.getState().resetRemoteManagerSession();
     setPendingIrohHostTicket(null);
+    setPendingManagerToken(null);
     setView('greenroom');
     notify('Left the studio call.');
   }, [notify, peers]);
@@ -334,6 +395,25 @@ export default function App() {
       cameraOff: s.kind === 'camera' && s.sourceId === 'local-cam-1' ? cameraOff : s.cameraOff,
       videoBlanked: Boolean(blankedSourceIds[s.sourceId]),
     }));
+    const chatBoxSources: MediaSourceItem[] =
+      role === 'host' && chatSceneSourceEnabled && chatSceneStream
+        ? [
+            {
+              sourceId: 'local-chat-box',
+              streamId: chatSceneStream.id,
+              ownerPeerId: localPeerId,
+              ownerName: displayName || 'Studio',
+              ownerRole: 'host',
+              kind: 'chat',
+              label: 'Live Stream Chat',
+              stream: chatSceneStream,
+              isLocal: true,
+              muted: true,
+              cameraOff: false,
+              videoBlanked: Boolean(blankedSourceIds['local-chat-box']),
+            },
+          ]
+        : [];
     const remoteSources = peers.flatMap((p) =>
       p.sources.map((s) => ({
         ...s,
@@ -341,8 +421,20 @@ export default function App() {
         videoBlanked: Boolean(blankedSourceIds[s.sourceId]),
       }))
     );
-    return [...localUpdated, ...remoteSources];
-  }, [localSources, peers, displayName, role, micMuted, cameraOff, blankedSourceIds, mutedPeerIds]);
+    return [...localUpdated, ...chatBoxSources, ...remoteSources];
+  }, [
+    localSources,
+    peers,
+    displayName,
+    role,
+    micMuted,
+    cameraOff,
+    blankedSourceIds,
+    mutedPeerIds,
+    chatSceneSourceEnabled,
+    chatSceneStream,
+    localPeerId,
+  ]);
 
   const primaryLocalCam = useMemo(
     () => localSources.find((s) => s.sourceId === 'local-cam-1') || localSources.find((s) => s.kind === 'camera') || null,
@@ -466,7 +558,32 @@ export default function App() {
     }
   }, [role, peers.length, isLiveRtmp, recordingState, recordProgramMaster]);
 
-  // Keep Host ProgramCompositor synced with active scene, sources, overlays, and recording/live state
+  // On-demand Live Chat Box Canvas Source (`kind: 'chat'`) for Scene Layouts
+  useEffect(() => {
+    if (role === 'host' && chatSceneSourceEnabled) {
+      if (!chatCanvasRef.current) {
+        chatCanvasRef.current = new LiveChatCanvasSource(640, 720);
+      }
+      setChatSceneStream(chatCanvasRef.current.getStream());
+    } else {
+      if (chatCanvasRef.current) {
+        chatCanvasRef.current.dispose();
+        chatCanvasRef.current = null;
+      }
+      setChatSceneStream(null);
+    }
+  }, [role, chatSceneSourceEnabled]);
+
+  useEffect(() => {
+    if (!chatCanvasRef.current) return;
+    const parts: string[] = [];
+    if (twitchState === 'connected' && twitchChannel) parts.push(`#${twitchChannel}`);
+    if (youtubeState === 'connected' && youtubeTarget) parts.push('YouTube Live');
+    const summary = parts.length > 0 ? parts.join(' · ') : 'Twitch & YouTube';
+    chatCanvasRef.current.update(streamChatMessages, summary);
+  }, [streamChatMessages, twitchState, twitchChannel, youtubeState, youtubeTarget, chatSceneStream]);
+
+  // Keep Host ProgramCompositor synced with active scene, sources, overlays, viewer spotlight, and recording/live state
   useEffect(() => {
     if (!compositorRef.current) return;
     const activeScene = scenes.find((s) => s.id === activeSceneId) || scenes[0];
@@ -479,6 +596,7 @@ export default function App() {
       isRecording: recordingState === 'recording',
       isLive: isLiveRtmp,
       activeLowerThird,
+      pinnedChatMessage,
       tickerEnabled,
       tickerText,
       showBugEnabled,
@@ -494,6 +612,7 @@ export default function App() {
     isLiveRtmp,
     lowerThirds,
     activeLowerThirdId,
+    pinnedChatMessage,
     tickerEnabled,
     tickerText,
     showBugEnabled,
@@ -956,7 +1075,7 @@ export default function App() {
         onIrohStatusChanged: (status) => {
           setIrohStatus(status);
         },
-        onCommandReceived: (_fromPeerId, cmd: StudioCommand) => {
+        onCommandReceived: (fromPeerId, cmd: StudioCommand) => {
           logCommand('in', cmd.type);
           if (cmd.type === 'rec:countdown') {
             setRecordingState('countdown');
@@ -980,6 +1099,58 @@ export default function App() {
             });
           } else if (cmd.type === 'pad:trigger') {
             notify(`${cmd.senderName} played pad: ${cmd.label}`);
+          } else if (cmd.type === 'director:action') {
+            if (roleRef.current !== 'host') return;
+            if (!isValidDirectorAction(cmd.action)) {
+              meshRef.current?.broadcastCommand({
+                type: 'director:action_ack',
+                requestId: cmd.requestId,
+                targetPeerId: fromPeerId,
+                ok: false,
+                summary: 'Invalid director action payload.',
+                error: 'Invalid director action payload.',
+              });
+              return;
+            }
+            const ctx = getControlBusContextRef.current();
+            const peerMatch = ctx.peers.find((p) => p.peerId === fromPeerId);
+            const actorName = peerMatch?.displayName || cmd.senderName || 'Manager';
+            void executeStudioControlAction(
+              ctx,
+              { type: 'manager', peerId: fromPeerId, name: actorName },
+              cmd.action
+            ).then((res) => {
+              meshRef.current?.broadcastCommand({
+                type: 'director:action_ack',
+                requestId: cmd.requestId,
+                targetPeerId: fromPeerId,
+                ok: res.ok,
+                summary: res.summary,
+                error: res.error,
+              });
+              if (res.ok) {
+                broadcastDirectorSnapshotRef.current();
+              }
+            });
+          } else if (cmd.type === 'director:role_update') {
+            if (roleRef.current !== 'guest' || cmd.targetPeerId !== localPeerId) return;
+            useGovernanceStore.getState().setLocalManagerGrant(cmd.isManager, cmd.permissions);
+            if (cmd.isManager) {
+              notify(`${cmd.hostName} promoted you to Co-Director (Manager). Studio & People tabs unlocked.`);
+            } else {
+              notify(`${cmd.hostName} revoked Co-Director permissions.`);
+              setView((curView) =>
+                curView === 'studio' || curView === 'people' ? 'call' : curView
+              );
+            }
+          } else if (cmd.type === 'director:state_sync') {
+            if (roleRef.current === 'guest') {
+              useGovernanceStore.getState().setRemoteDirectorSnapshot(cmd.snapshot);
+            }
+          } else if (cmd.type === 'director:action_ack') {
+            if (cmd.targetPeerId === localPeerId && !cmd.ok && cmd.error) {
+              notify(cmd.error);
+            }
           }
         },
         onChunkReceivedByHost: (chunk: StoredChunk) => {
@@ -1025,7 +1196,11 @@ export default function App() {
         setKnocks((prev) =>
           prev.some((k) => k.peerId === knock.peerId) ? prev : [...prev, knock]
         );
-        notify(`${knock.displayName} is knocking to join Studio.`);
+        notify(
+          knock.requestedManager
+            ? `${knock.displayName} is knocking via Manager Invite.`
+            : `${knock.displayName} is knocking to join Studio.`
+        );
       },
       onPeerAutoAdmitted: (info) => {
         notify(`${info.displayName} auto-admitted over LAN (${info.sourceSummary}).`);
@@ -1094,7 +1269,31 @@ export default function App() {
     rtmpClientRef.current = rtmp;
     void rtmp.probeBridge();
 
+    // Live Stream Chat Engine (Twitch direct IRC WebSocket + YouTube Live local poller)
+    const streamChat = new StreamChatEngine({
+      onMessages: (incoming) => {
+        useStreamChatStore.getState().pushMessages(incoming);
+      },
+      onTwitchStatus: (st, channel, err) => {
+        useStreamChatStore.getState().setTwitchStatus(st, channel, err ?? null);
+      },
+      onYoutubeStatus: (st, target, err, mode) => {
+        useStreamChatStore.getState().setYoutubeStatus(st, target, err ?? null, mode);
+      },
+    });
+    streamChatEngineRef.current = streamChat;
+
+    // Local Streamable HTTP MCP Bridge (Host-only, disabled by default until toggled in Automation tab)
+    const mcpBridge = new McpHostBridgeClient(() => getControlBusContextRef.current());
+    mcpBridgeRef.current = mcpBridge;
+
     return () => {
+      mcpBridge.dispose();
+      streamChat.dispose();
+      if (chatCanvasRef.current) {
+        chatCanvasRef.current.dispose();
+        chatCanvasRef.current = null;
+      }
       rtmp.stop();
       void irohSignal.dispose();
       signaling.dispose();
@@ -1449,18 +1648,41 @@ export default function App() {
     });
   };
 
-  // Host admits or declines a knocking Guest
-  const handleAdmitKnock = (knock: KnockRequest) => {
-    signalRef.current?.admitGuest(knock.roomCode, knock.peerId);
-    setKnocks((prev) => prev.filter((k) => k.peerId !== knock.peerId));
-    notify(`Admitted ${knock.displayName} into Studio.`);
-  };
+  // Host admits or declines a knocking Guest (honors validated Manager Invite token)
+  const handleAdmitKnock = useCallback(
+    (knock: KnockRequest) => {
+      const gov = useGovernanceStore.getState();
+      const validManagerKnock = Boolean(
+        knock.requestedManager &&
+          knock.managerToken &&
+          knock.managerToken === gov.managerInviteToken
+      );
+      if (validManagerKnock) {
+        gov.setPeerManager(knock.peerId, true);
+      }
+      signalRef.current?.admitGuest(knock.roomCode, knock.peerId);
+      setKnocks((prev) => prev.filter((k) => k.peerId !== knock.peerId));
+      notify(
+        validManagerKnock
+          ? `Admitted ${knock.displayName} as Co-Director (Manager).`
+          : `Admitted ${knock.displayName} into Studio.`
+      );
+    },
+    [notify]
+  );
 
-  const handleDeclineKnock = (knock: KnockRequest) => {
-    signalRef.current?.declineGuest(knock.roomCode, knock.peerId, 'Host declined the join request.');
-    setKnocks((prev) => prev.filter((k) => k.peerId !== knock.peerId));
-    notify(`Declined ${knock.displayName}.`);
-  };
+  const handleDeclineKnock = useCallback(
+    (knock: KnockRequest) => {
+      signalRef.current?.declineGuest(
+        knock.roomCode,
+        knock.peerId,
+        'Host declined the join request.'
+      );
+      setKnocks((prev) => prev.filter((k) => k.peerId !== knock.peerId));
+      notify(`Declined ${knock.displayName}.`);
+    },
+    [notify]
+  );
 
   const buildLocalSourceSummary = useCallback(() => {
     const cams = localSourcesRef.current.filter((s) => s.kind === 'camera').length;
@@ -1470,14 +1692,19 @@ export default function App() {
 
   // Guest knocks on a Host via serverless 1-step Iroh Ticket (Browser WASM <-> Desktop/Browser)
   const handleKnockViaIrohTicket = useCallback(
-    async (ticket: string, optionalRoomCode?: string) => {
+    async (ticket: string, optionalRoomCode?: string, optionalManagerToken?: string) => {
       const cleanedTicket = ticket.trim();
       if (!cleanedTicket) throw new Error('Paste a valid Iroh pairing ticket.');
       const resolvedCode = (optionalRoomCode || 'IROH').trim().toUpperCase();
+      const resolvedMgrToken = optionalManagerToken ?? pendingManagerTokenRef.current ?? undefined;
       setRole('guest');
       setRoomCode(resolvedCode);
       setPendingIrohHostTicket(cleanedTicket);
       pendingIrohHostTicketRef.current = cleanedTicket;
+      if (optionalManagerToken !== undefined) {
+        setPendingManagerToken(optionalManagerToken || null);
+        pendingManagerTokenRef.current = optionalManagerToken || null;
+      }
       setKnockStatus('waiting');
       setKnockMessage(null);
       setView('guest-knock');
@@ -1501,6 +1728,8 @@ export default function App() {
           runtimeMode: runtime.mode,
           supportedProtocols: runtime.supportedProtocols,
           irohTicket: myTicket,
+          requestedManager: Boolean(resolvedMgrToken),
+          managerToken: resolvedMgrToken,
         }
       );
 
@@ -1524,9 +1753,12 @@ export default function App() {
       irohSignalRef.current?.getStatus().ticket ||
       meshRef.current?.irohLive.getLocalTicket() ||
       undefined;
+    const mgrTok = pendingManagerTokenRef.current || undefined;
 
     if (pendingIrohHostTicketRef.current) {
-      void handleKnockViaIrohTicket(pendingIrohHostTicketRef.current, roomCode).catch(() => {});
+      void handleKnockViaIrohTicket(pendingIrohHostTicketRef.current, roomCode, mgrTok).catch(
+        () => {}
+      );
       return;
     }
 
@@ -1536,6 +1768,8 @@ export default function App() {
       runtimeMode: runtime.mode,
       supportedProtocols: runtime.supportedProtocols,
       irohTicket: myTicket,
+      requestedManager: Boolean(mgrTok),
+      managerToken: mgrTok,
     });
   };
 
@@ -1545,14 +1779,17 @@ export default function App() {
       const trimmed = rawInput.trim();
       if (!trimmed) return;
 
-      // 1. Full invite URL containing ?iroh= or ?join=
+      // 1. Full invite URL containing ?iroh= or ?join= (and optional &mgr=<token>)
       if (/^https?:\/\//i.test(trimmed)) {
         try {
           const parsed = new URL(trimmed);
           const urlIroh = parsed.searchParams.get('iroh')?.trim();
           const urlRoom = (parsed.searchParams.get('join') || parsed.searchParams.get('room'))?.trim();
+          const urlMgr = parsed.searchParams.get('mgr')?.trim() || undefined;
+          setPendingManagerToken(urlMgr || null);
+          pendingManagerTokenRef.current = urlMgr || null;
           if (urlIroh) {
-            await handleKnockViaIrohTicket(urlIroh, urlRoom || 'IROH');
+            await handleKnockViaIrohTicket(urlIroh, urlRoom || 'IROH', urlMgr);
             return;
           }
           if (urlRoom) {
@@ -1568,6 +1805,9 @@ export default function App() {
           // fall through to raw token handling
         }
       }
+
+      setPendingManagerToken(null);
+      pendingManagerTokenRef.current = null;
 
       // 2. Raw Iroh endpoint ticket (starts with endpoint... or long base32/token)
       if (/^endpoint/i.test(trimmed) || (trimmed.length > 36 && !trimmed.includes(' '))) {
@@ -1783,23 +2023,350 @@ export default function App() {
     setSoundPads((prev) => prev.map((p) => (p.id === padId ? { ...p, volume } : p)));
   };
 
-  const handleSendChat = (text: string) => {
-    const message: ChatMessage = {
-      id: `msg-${crypto.randomUUID().slice(0, 8)}`,
-      senderPeerId: localPeerId,
-      senderName: displayName || 'Studio User',
-      role,
-      text,
-      timestamp: Date.now(),
+  const handleSendChat = useCallback(
+    (text: string) => {
+      const message: ChatMessage = {
+        id: `msg-${crypto.randomUUID().slice(0, 8)}`,
+        senderPeerId: localPeerId,
+        senderName: displayName || 'Studio User',
+        role,
+        text,
+        timestamp: Date.now(),
+      };
+      setChatMessages((prev) => [...prev, message]);
+      meshRef.current?.broadcastCommand({ type: 'chat:send', message });
+      logCommand('out', `chat:send (${text.slice(0, 28)})`);
+    },
+    [displayName, localPeerId, logCommand, role]
+  );
+
+  // Co-Director (Remote Manager) action dispatcher over P2P DataChannel
+  const handleDispatchDirectorAction = useCallback((action: DirectorActionPayload) => {
+    meshRef.current?.broadcastCommand({
+      type: 'director:action',
+      requestId: crypto.randomUUID().slice(0, 8),
+      senderName: displayNameRef.current || 'Co-Director',
+      action,
+    });
+  }, []);
+
+  const isCoDirector = role === 'guest' && isLocalManager;
+  const canAccessStudio = role === 'host' || isCoDirector;
+
+  // Live Stream Chat Handlers (Twitch IRC + YouTube Live poller + On-Air Spotlight + Chat Scene Source)
+  const handleConnectStreamChatDirect = useCallback(
+    async (
+      platform: StreamChatPlatform,
+      target: string
+    ): Promise<{ ok: boolean; error?: string }> => {
+      const engine = streamChatEngineRef.current;
+      if (!engine) return { ok: false, error: 'Stream chat engine unavailable.' };
+      if (platform === 'twitch') {
+        const res = engine.connectTwitch(target);
+        if (res.ok) notify(`Connected to Twitch chat #${res.channel}.`);
+        else if (res.error) notify(res.error);
+        return res;
+      }
+      const res = await engine.connectYoutube(target);
+      if (res.ok) notify(`Connected to YouTube Live chat (${res.videoId}).`);
+      else if (res.error) notify(res.error);
+      return res;
+    },
+    [notify]
+  );
+
+  const handleDisconnectStreamChatDirect = useCallback(
+    (platform: StreamChatPlatform) => {
+      streamChatEngineRef.current?.disconnectPlatform(platform);
+      notify(platform === 'twitch' ? 'Disconnected Twitch chat.' : 'Disconnected YouTube chat.');
+    },
+    [notify]
+  );
+
+  const handleConnectStreamChat = useCallback(
+    (platform: StreamChatPlatform, target: string) => {
+      if (isCoDirector) {
+        handleDispatchDirectorAction({ kind: 'chat:connect_stream', platform, target });
+        return;
+      }
+      void handleConnectStreamChatDirect(platform, target);
+    },
+    [isCoDirector, handleDispatchDirectorAction, handleConnectStreamChatDirect]
+  );
+
+  const handleDisconnectStreamChat = useCallback(
+    (platform: StreamChatPlatform) => {
+      if (isCoDirector) {
+        handleDispatchDirectorAction({ kind: 'chat:disconnect_stream', platform });
+        return;
+      }
+      handleDisconnectStreamChatDirect(platform);
+    },
+    [isCoDirector, handleDispatchDirectorAction, handleDisconnectStreamChatDirect]
+  );
+
+  const handlePinChatMessage = useCallback(
+    (message: StreamChatMessage | null) => {
+      if (isCoDirector) {
+        handleDispatchDirectorAction({ kind: 'chat:pin_message', messageId: message?.id || null });
+        return;
+      }
+      useStreamChatStore.getState().setPinnedMessage(message);
+    },
+    [isCoDirector, handleDispatchDirectorAction]
+  );
+
+  const handleToggleChatSceneSource = useCallback(
+    (enabled: boolean) => {
+      if (isCoDirector) {
+        handleDispatchDirectorAction({ kind: 'chat:toggle_scene_source', enabled });
+        return;
+      }
+      useStreamChatStore.getState().setChatSceneSourceEnabled(enabled);
+      if (enabled) {
+        const bState = useBroadcastStore.getState();
+        const active = bState.scenes.find((s) => s.id === bState.activeSceneId);
+        if (active && !active.isSlate && !active.pinnedSourceIds.includes('local-chat-box')) {
+          bState.toggleSourceInScene(active.id, 'local-chat-box', allSources);
+        }
+        notify('Live Chat Box added as a broadcast scene source.');
+      } else {
+        notify('Live Chat Box scene source disabled.');
+      }
+    },
+    [allSources, isCoDirector, handleDispatchDirectorAction, notify]
+  );
+
+  // Host builds & broadcasts synchronized DirectorStateSnapshot to active Remote Managers
+  const buildDirectorSnapshot = useCallback((): DirectorStateSnapshot => {
+    const b = useBroadcastStore.getState();
+    const d = useDirectorStore.getState();
+    const g = useGovernanceStore.getState();
+    const c = useStreamChatStore.getState();
+    const sourcesDesc: DirectorSourceDescriptor[] = allSources.map((s) => ({
+      sourceId: s.sourceId,
+      ownerPeerId: s.ownerPeerId,
+      ownerName: s.ownerName,
+      ownerRole: s.ownerRole,
+      kind: s.kind,
+      label: s.label,
+      isLocalToHost: s.isLocal,
+      muted: Boolean(s.muted),
+      cameraOff: Boolean(s.cameraOff),
+      videoBlanked: Boolean(s.videoBlanked),
+    }));
+    directorSnapshotVersionRef.current += 1;
+    return {
+      version: directorSnapshotVersionRef.current,
+      hostPeerId: localPeerId,
+      hostName: displayNameRef.current || 'Studio Host',
+      roomCode,
+      roomTitle,
+      scenes: b.scenes,
+      activeSceneId: b.activeSceneId,
+      transitionMode: b.transitionMode,
+      lowerThirds: b.lowerThirds,
+      activeLowerThirdId: b.activeLowerThirdId,
+      tickerEnabled: b.tickerEnabled,
+      tickerText: b.tickerText,
+      showBugEnabled: b.showBugEnabled,
+      blankedSourceIds: d.blankedSourceIds,
+      mutedPeerIds: d.mutedPeerIds,
+      peerVolumes: d.peerVolumes,
+      managerPeerIds: g.managerPeerIds,
+      knocks,
+      sources: sourcesDesc,
+      streamMessages: c.messages.slice(-60),
+      pinnedChatMessage: c.pinnedMessage,
+      chatSceneSourceEnabled: c.chatSceneSourceEnabled,
+      twitchChannel: c.twitchChannel,
+      twitchState: c.twitchState,
+      youtubeTarget: c.youtubeTarget,
+      youtubeState: c.youtubeState,
+      recordingState,
+      isLiveRtmp,
+      remoteControlPaused: g.remoteControlPaused,
+      managerPermissions: g.managerPermissions,
     };
-    setChatMessages((prev) => [...prev, message]);
-    meshRef.current?.broadcastCommand({ type: 'chat:send', message });
-    logCommand('out', `chat:send (${text.slice(0, 28)})`);
-  };
+  }, [allSources, isLiveRtmp, knocks, localPeerId, recordingState, roomCode, roomTitle]);
+
+  const broadcastDirectorSnapshot = useCallback(() => {
+    if (roleRef.current !== 'host') return;
+    const activeManagers = Object.entries(useGovernanceStore.getState().managerPeerIds).filter(
+      ([, active]) => active
+    );
+    if (activeManagers.length === 0) return;
+    meshRef.current?.broadcastCommand({
+      type: 'director:state_sync',
+      snapshot: buildDirectorSnapshot(),
+    });
+  }, [buildDirectorSnapshot]);
+
+  broadcastDirectorSnapshotRef.current = broadcastDirectorSnapshot;
+
+  const handleSetPeerManager = useCallback(
+    (peerId: string, isManager: boolean) => {
+      if (roleRef.current !== 'host') return;
+      const gov = useGovernanceStore.getState();
+      gov.setPeerManager(peerId, isManager);
+      const target = peers.find((p) => p.peerId === peerId);
+      meshRef.current?.broadcastCommand({
+        type: 'director:role_update',
+        targetPeerId: peerId,
+        isManager,
+        permissions: gov.managerPermissions,
+        hostName: displayNameRef.current || 'Studio Host',
+      });
+      if (isManager) {
+        syncedManagersRef.current.add(peerId);
+        broadcastDirectorSnapshot();
+        notify(
+          target
+            ? `Promoted ${target.displayName} to Co-Director (Manager).`
+            : 'Promoted peer to Co-Director.'
+        );
+      } else {
+        syncedManagersRef.current.delete(peerId);
+        notify(
+          target
+            ? `Revoked Co-Director permissions for ${target.displayName}.`
+            : 'Revoked Co-Director permissions.'
+        );
+      }
+    },
+    [broadcastDirectorSnapshot, notify, peers]
+  );
+
+  // Keep fresh Host StudioControlBus runtime context available to MCP & Remote Managers
+  getControlBusContextRef.current = (): ControlBusRuntimeContext => ({
+    hostPeerId: localPeerId,
+    hostName: displayName || 'Studio Host',
+    roomCode,
+    roomTitle,
+    allSources,
+    peers,
+    knocks,
+    markers,
+    soundPads,
+    recordingState,
+    isLiveRtmp,
+    onAdmitKnock: handleAdmitKnock,
+    onDeclineKnock: handleDeclineKnock,
+    onDisconnectPeer: handleDisconnectPeer,
+    onSetPeerManager: handleSetPeerManager,
+    onDropMarker: handleDropMarker,
+    onTriggerPad: handleTriggerPad,
+    onSendChat: handleSendChat,
+    onConnectStreamChat: handleConnectStreamChatDirect,
+    onDisconnectStreamChat: handleDisconnectStreamChatDirect,
+    onStartRecording: handleStartRecording,
+    onStopRecording: handleStopRecording,
+    onStartRtmp: handleStartRtmp,
+    onStopRtmp: handleStopRtmp,
+  });
+
+  // Sync Local Streamable HTTP MCP Server lifecycle (Host-only, opt-in)
+  useEffect(() => {
+    void mcpBridgeRef.current?.configure(
+      role === 'host' && mcpEnabled,
+      mcpToken,
+      lanServerStatus?.running ? lanServerStatus.port : undefined
+    );
+  }, [role, mcpEnabled, mcpToken, lanServerStatus?.running, lanServerStatus?.port]);
+
+  // Automatically deliver role_update + initial snapshot when a promoted/invite Manager connects over P2P
+  useEffect(() => {
+    if (role !== 'host') return;
+    const connectedIds = new Set(
+      peers.filter((p) => p.connectionState === 'connected').map((p) => p.peerId)
+    );
+    const gov = useGovernanceStore.getState();
+
+    // Prune managers whose peers are no longer present in the room
+    const presentIds = new Set(peers.map((p) => p.peerId));
+    for (const peerId of Object.keys(managerPeerIds)) {
+      if (managerPeerIds[peerId] && !presentIds.has(peerId)) {
+        syncedManagersRef.current.delete(peerId);
+      }
+    }
+
+    let deliveredAny = false;
+    for (const peerId of connectedIds) {
+      if (managerPeerIds[peerId] && !syncedManagersRef.current.has(peerId)) {
+        syncedManagersRef.current.add(peerId);
+        meshRef.current?.broadcastCommand({
+          type: 'director:role_update',
+          targetPeerId: peerId,
+          isManager: true,
+          permissions: gov.managerPermissions,
+          hostName: displayName || 'Studio Host',
+        });
+        deliveredAny = true;
+      }
+    }
+    if (deliveredAny) {
+      broadcastDirectorSnapshot();
+    }
+  }, [peers, role, managerPeerIds, displayName, broadcastDirectorSnapshot]);
+
+  // Broadcast live permission updates to active Managers whenever Host toggles permission scopes
+  useEffect(() => {
+    if (role !== 'host') return;
+    const activeManagers = Object.entries(managerPeerIds).filter(([, active]) => active);
+    if (activeManagers.length === 0) return;
+    for (const [peerId] of activeManagers) {
+      meshRef.current?.broadcastCommand({
+        type: 'director:role_update',
+        targetPeerId: peerId,
+        isManager: true,
+        permissions: managerPermissions,
+        hostName: displayName || 'Studio Host',
+      });
+    }
+  }, [role, managerPermissions, managerPeerIds, displayName]);
+
+  // Debounced live DirectorStateSnapshot sync to Remote Managers whenever Host studio state changes
+  useEffect(() => {
+    if (role !== 'host') return;
+    const hasManagers = Object.values(managerPeerIds).some(Boolean);
+    if (!hasManagers) return;
+    const timer = setTimeout(() => {
+      broadcastDirectorSnapshot();
+    }, 80);
+    return () => clearTimeout(timer);
+  }, [
+    role,
+    managerPeerIds,
+    managerPermissions,
+    remoteControlPaused,
+    scenes,
+    activeSceneId,
+    transitionMode,
+    lowerThirds,
+    activeLowerThirdId,
+    tickerEnabled,
+    tickerText,
+    showBugEnabled,
+    blankedSourceIds,
+    mutedPeerIds,
+    peerVolumes,
+    knocks,
+    allSources,
+    streamChatMessages,
+    pinnedChatMessage,
+    chatSceneSourceEnabled,
+    twitchChannel,
+    twitchState,
+    youtubeTarget,
+    youtubeState,
+    recordingState,
+    isLiveRtmp,
+    broadcastDirectorSnapshot,
+  ]);
 
   // Studio keyboard shortcuts (`M` for quick marker, `1`-`6` for soundboard pads)
   useEffect(() => {
-    if (view !== 'studio') return;
+    if (view !== 'studio' || !canAccessStudio) return;
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
@@ -1807,37 +2374,63 @@ export default function App() {
 
       if (e.key.toLowerCase() === 'm') {
         e.preventDefault();
-        handleDropMarker('Highlight', 'Hotkey Marker');
+        if (isCoDirector) {
+          handleDispatchDirectorAction({
+            kind: 'interaction:drop_marker',
+            category: 'Highlight',
+            label: 'Hotkey Marker',
+          });
+        } else {
+          handleDropMarker('Highlight', 'Hotkey Marker');
+        }
       } else if (e.key >= '1' && e.key <= '6') {
         const pad = soundPads.find((p) => p.hotkey === e.key);
         if (pad) {
           e.preventDefault();
-          handleTriggerPad(pad);
+          if (isCoDirector) {
+            handleDispatchDirectorAction({ kind: 'interaction:trigger_pad', padId: pad.id });
+          } else {
+            handleTriggerPad(pad);
+          }
         }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [view, handleDropMarker, handleTriggerPad, soundPads]);
+  }, [
+    view,
+    canAccessStudio,
+    isCoDirector,
+    handleDispatchDirectorAction,
+    handleDropMarker,
+    handleTriggerPad,
+    soundPads,
+  ]);
+
+  const effectivePeopleCount = isCoDirector
+    ? remoteDirectorSnapshot?.sources.length ?? allSources.length
+    : allSources.length;
+  const effectiveKnocksCount = isCoDirector
+    ? remoteDirectorSnapshot?.knocks.length ?? 0
+    : knocks.length;
 
   const peopleLabel =
-    knocks.length > 0
-      ? `People (${allSources.length} · ${knocks.length} waiting)`
-      : `People (${allSources.length})`;
+    effectiveKnocksCount > 0
+      ? `People (${effectivePeopleCount} · ${effectiveKnocksCount} waiting)`
+      : `People (${effectivePeopleCount})`;
 
-  const navItems: Array<{ id: Exclude<AppView, 'guest-knock'>; label: string }> =
-    role === 'host'
-      ? [
-          { id: 'greenroom', label: 'Green Room' },
-          { id: 'studio', label: 'Studio' },
-          { id: 'people', label: peopleLabel },
-          { id: 'vault', label: 'Vault' },
-        ]
-      : [
-          { id: 'greenroom', label: 'Green Room' },
-          { id: 'call', label: 'Call' },
-          { id: 'vault', label: 'Vault' },
-        ];
+  const navItems: Array<{ id: Exclude<AppView, 'guest-knock'>; label: string }> = canAccessStudio
+    ? [
+        { id: 'greenroom', label: 'Green Room' },
+        { id: 'studio', label: 'Studio' },
+        { id: 'people', label: peopleLabel },
+        { id: 'vault', label: 'Vault' },
+      ]
+    : [
+        { id: 'greenroom', label: 'Green Room' },
+        { id: 'call', label: 'Call' },
+        { id: 'vault', label: 'Vault' },
+      ];
 
   return (
     <div className="min-h-screen flex flex-col bg-[#F7F8FA] text-[#0F172A] dark:bg-[#0E1013] dark:text-[#F2F4F8]">
@@ -1911,6 +2504,7 @@ export default function App() {
             onRequestJoin={handleRequestJoinRoom}
             onCancelInvite={() => {
               setPendingIrohHostTicket(null);
+              setPendingManagerToken(null);
               setKnockStatus('ready');
               setKnockMessage(null);
               setRoomCode(makeRoomCode());
@@ -1918,7 +2512,8 @@ export default function App() {
               if (
                 window.location.search.includes('join=') ||
                 window.location.search.includes('iroh=') ||
-                window.location.search.includes('room=')
+                window.location.search.includes('room=') ||
+                window.location.search.includes('mgr=')
               ) {
                 window.history.replaceState({}, '', window.location.pathname);
               }
@@ -1978,17 +2573,21 @@ export default function App() {
             onJoinLanPeer={handleJoinLanPeer}
             onGuestQuickJoin={handleGuestQuickJoin}
             onOpenConnectModal={() => setConnectOpen(true)}
-            onEnterStudio={() => setView(role === 'host' ? 'studio' : 'call')}
+            onEnterStudio={() => setView(canAccessStudio ? 'studio' : 'call')}
           />
         )}
 
-        {view === 'studio' && role === 'host' && (
+        {view === 'studio' && canAccessStudio && (
           <StudioStageView
             session={activeSession}
             displayName={displayName}
             roomTitle={roomTitle}
             roomCode={roomCode}
             role={role}
+            isManagerMode={isCoDirector}
+            managerPermissions={grantedManagerPermissions}
+            remoteDirectorSnapshot={remoteDirectorSnapshot}
+            onDispatchDirectorAction={handleDispatchDirectorAction}
             qualityPreset={qualityPreset}
             localSources={localSources}
             allSources={allSources}
@@ -2028,13 +2627,17 @@ export default function App() {
             onUploadPadFile={(padId, file) => void handleUploadPadFile(padId, file)}
             onUpdatePadVolume={handleUpdatePadVolume}
             onSendChat={handleSendChat}
+            onConnectStreamChat={handleConnectStreamChat}
+            onDisconnectStreamChat={handleDisconnectStreamChat}
+            onPinChatMessage={handlePinChatMessage}
+            onToggleChatSceneSource={handleToggleChatSceneSource}
             onOpenConnectModal={() => setConnectOpen(true)}
             onDisconnectPeer={handleDisconnectPeer}
             onOpenVault={() => setView('vault')}
           />
         )}
 
-        {view === 'people' && role === 'host' && (
+        {view === 'people' && canAccessStudio && (
           <PeopleDirectorView
             allSources={allSources}
             peers={peers}
@@ -2045,7 +2648,12 @@ export default function App() {
             onAdmitKnock={handleAdmitKnock}
             onDeclineKnock={handleDeclineKnock}
             onDisconnectPeer={handleDisconnectPeer}
+            onSetPeerManager={role === 'host' ? handleSetPeerManager : undefined}
             onOpenInviteModal={() => setConnectOpen(true)}
+            isManagerMode={isCoDirector}
+            managerPermissions={grantedManagerPermissions}
+            remoteDirectorSnapshot={remoteDirectorSnapshot}
+            onDispatchDirectorAction={handleDispatchDirectorAction}
           />
         )}
 
@@ -2078,7 +2686,7 @@ export default function App() {
 
         {view === 'vault' && (
           <VaultView
-            onGoToStudio={() => setView(role === 'host' ? 'studio' : 'call')}
+            onGoToStudio={() => setView(canAccessStudio ? 'studio' : 'call')}
             onNotify={notify}
             refreshToken={vaultRefreshToken}
           />

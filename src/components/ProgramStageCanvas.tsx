@@ -1,11 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Monitor, Camera, MicOff, VideoOff, Tv, Radio } from 'lucide-react';
+import { Monitor, Camera, MicOff, VideoOff, Tv, Radio, MessageSquare } from 'lucide-react';
 import { computeSceneGeometry } from '../core/sceneLayouts';
 import type {
   BroadcastScene,
   LowerThirdItem,
   MediaSourceItem,
   PeerRole,
+  StreamChatMessage,
   TransitionMode,
 } from '../core/types';
 import { AudioMeterBar } from './AudioMeterBar';
@@ -20,6 +21,7 @@ interface ProgramStageCanvasProps {
   hostProgramReturnStream: MediaStream | null;
   hostDisplayName?: string;
   activeLowerThird: LowerThirdItem | null;
+  pinnedChatMessage?: StreamChatMessage | null;
   tickerEnabled: boolean;
   tickerText: string;
   showBugEnabled: boolean;
@@ -101,12 +103,24 @@ const StageSlotVideo: React.FC<{
               isPip ? 'w-9 h-9 text-xs' : 'w-14 h-14 text-lg'
             } rounded-full border border-[#2C3340] bg-[#1C2027] flex items-center justify-center font-display font-semibold`}
           >
-            {source.kind === 'screen' ? <Monitor className="w-5 h-5 text-[#8B95A5]" /> : initials}
+            {source.kind === 'screen' ? (
+              <Monitor className="w-5 h-5 text-[#8B95A5]" />
+            ) : source.kind === 'chat' ? (
+              <MessageSquare className="w-5 h-5 text-[#8B95A5]" />
+            ) : (
+              initials
+            )}
           </div>
           {!isPip && (
             <p className="text-xs text-[#8B95A5] flex items-center gap-1">
               <VideoOff className="w-3.5 h-3.5" />
-              <span>{source.kind === 'screen' ? 'Screen paused' : 'Camera off'}</span>
+              <span>
+                {source.kind === 'screen'
+                  ? 'Screen paused'
+                  : source.kind === 'chat'
+                    ? 'Chat feed idle'
+                    : 'Camera off'}
+              </span>
             </p>
           )}
         </div>
@@ -121,11 +135,15 @@ const StageSlotVideo: React.FC<{
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 min-w-0">
             <span className="font-mono text-[9px] uppercase text-white/65 shrink-0">
-              {source.kind === 'screen' ? 'SCR' : 'CAM'}
+              {source.kind === 'screen' ? 'SCR' : source.kind === 'chat' ? 'CHAT' : 'CAM'}
             </span>
             <span className="text-white/40 text-[10px]" aria-hidden="true">·</span>
             <span className={`${isPip ? 'text-[11px]' : 'text-xs'} font-medium text-white truncate`}>
-              {pairedOwnerName && isPip ? source.ownerName : `${source.ownerName} · ${source.label}`}
+              {source.kind === 'chat'
+                ? source.label
+                : pairedOwnerName && isPip
+                  ? source.ownerName
+                  : `${source.ownerName} · ${source.label}`}
             </span>
           </div>
           {((source.isLocal && micMuted) || (!source.isLocal && source.muted)) && (
@@ -152,6 +170,7 @@ export const ProgramStageCanvas: React.FC<ProgramStageCanvasProps> = ({
   hostProgramReturnStream,
   hostDisplayName,
   activeLowerThird,
+  pinnedChatMessage,
   tickerEnabled,
   tickerText,
   showBugEnabled,
@@ -397,6 +416,50 @@ export const ProgramStageCanvas: React.FC<ProgramStageCanvasProps> = ({
                 {activeLowerThird.title && (
                   <div className="text-xs text-[#CBD5E1] mt-0.5">{activeLowerThird.title}</div>
                 )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Pinned Viewer Chat Spotlight Card */}
+        {pinnedChatMessage && (
+          <div
+            className={`absolute z-20 max-w-lg pointer-events-none ${
+              activeLowerThird ? 'right-5' : 'left-5'
+            }`}
+            style={{ bottom: tickerEnabled ? '46px' : '18px' }}
+          >
+            <div className="flex items-stretch rounded-md overflow-hidden bg-[#0B0D11]/94 border border-white/15 shadow-2xl backdrop-blur-sm">
+              <div
+                className={`w-1.5 shrink-0 ${
+                  pinnedChatMessage.platform === 'twitch' ? 'bg-[#9146FF]' : 'bg-[#E11D48]'
+                }`}
+              />
+              <div className="px-3.5 py-2.5 min-w-0">
+                <div className="flex items-center gap-1.5 text-[11px] leading-tight">
+                  <span
+                    className={`font-mono font-semibold uppercase tracking-wider ${
+                      pinnedChatMessage.platform === 'twitch' ? 'text-[#C084FC]' : 'text-[#FB7185]'
+                    }`}
+                  >
+                    {pinnedChatMessage.platform === 'twitch' ? 'TWITCH' : 'YOUTUBE'}
+                  </span>
+                  <span className="text-white/35" aria-hidden="true">·</span>
+                  <span className="font-display font-semibold text-white truncate">
+                    {pinnedChatMessage.authorName}
+                  </span>
+                  {pinnedChatMessage.roleBadge && (
+                    <>
+                      <span className="text-white/35" aria-hidden="true">·</span>
+                      <span className="font-mono text-[10px] text-[#94A3B8]">
+                        {pinnedChatMessage.roleBadge}
+                      </span>
+                    </>
+                  )}
+                </div>
+                <p className="text-sm text-[#E2E8F0] mt-1 leading-snug break-words line-clamp-3">
+                  {pinnedChatMessage.text}
+                </p>
               </div>
             </div>
           </div>

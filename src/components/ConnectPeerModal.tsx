@@ -29,6 +29,7 @@ import type {
 } from '../core/types';
 import { isStaticHostWithoutRelay } from '../engine/roomSignaling';
 import type { IrohSignalStatusSnapshot } from '../engine/irohWasmSignaling';
+import { useGovernanceStore } from '../stores/useGovernanceStore';
 import { useNetworkStore } from '../stores/useNetworkStore';
 
 interface ConnectPeerModalProps {
@@ -110,7 +111,11 @@ export const ConnectPeerModal: React.FC<ConnectPeerModalProps> = ({
     null;
   const staticNoRelay = isStaticHostWithoutRelay(activeWsRelay);
 
+  const managerInviteToken = useGovernanceStore((s) => s.managerInviteToken);
+  const rotateManagerInviteToken = useGovernanceStore((s) => s.rotateManagerInviteToken);
+
   const [tab, setTab] = useState<ConnectTab>('invite');
+  const [inviteKind, setInviteKind] = useState<'guest' | 'manager'>('guest');
   const [ticketRole, setTicketRole] = useState<'host' | 'guest'>(role);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -146,7 +151,7 @@ export const ConnectPeerModal: React.FC<ConnectPeerModalProps> = ({
   // Desktop NEVER emits a hardcoded public GitHub Pages URL.
   // Browser deployments embed `?iroh=<TICKET>&room=<ROOM>` when Iroh WASM signaling is ready
   // so static GitHub Pages works 100% serverlessly with 1-click pairing -> WebRTC media.
-  const inviteUrl =
+  const baseInviteUrl =
     typeof window !== 'undefined'
       ? isDesktop
         ? lanServerStatus?.running && lanServerStatus.httpUrl
@@ -158,6 +163,11 @@ export const ConnectPeerModal: React.FC<ConnectPeerModalProps> = ({
             )}&room=${encodeURIComponent(roomCode)}`
           : `${window.location.origin}${window.location.pathname}?join=${encodeURIComponent(roomCode)}`
       : '';
+
+  const inviteUrl =
+    baseInviteUrl && role === 'host' && inviteKind === 'manager' && managerInviteToken
+      ? `${baseInviteUrl}&mgr=${encodeURIComponent(managerInviteToken)}`
+      : baseInviteUrl;
 
   const [inviteQrUrl, setInviteQrUrl] = useState('');
   const [irohQrUrl, setIrohQrUrl] = useState('');
@@ -764,9 +774,51 @@ export const ConnectPeerModal: React.FC<ConnectPeerModalProps> = ({
                   {inviteUrl ? (
                     <div className="grid grid-cols-1 sm:grid-cols-12 gap-4 pt-2 items-center border-t border-slate-200 dark:border-[#262B34]">
                       <div className="sm:col-span-8 space-y-2">
+                        {role === 'host' && (
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="inline-flex items-center gap-1 p-0.5 rounded-md bg-slate-200/70 dark:bg-[#0E1013] border border-slate-200 dark:border-[#262B34]">
+                              <button
+                                type="button"
+                                onClick={() => setInviteKind('guest')}
+                                className={`px-2 py-1 text-[11px] font-medium rounded cursor-pointer ${
+                                  inviteKind === 'guest'
+                                    ? 'bg-white dark:bg-[#1E232B] text-slate-900 dark:text-[#F2F4F8]'
+                                    : 'text-slate-600 dark:text-[#8B95A5]'
+                                }`}
+                              >
+                                Guest Invite
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setInviteKind('manager')}
+                                className={`px-2 py-1 text-[11px] font-medium rounded cursor-pointer ${
+                                  inviteKind === 'manager'
+                                    ? 'bg-[#E11D48] text-white'
+                                    : 'text-slate-600 dark:text-[#8B95A5]'
+                                }`}
+                              >
+                                Manager Invite
+                              </button>
+                            </div>
+                            {inviteKind === 'manager' && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  rotateManagerInviteToken();
+                                  onNotify('Rotated Manager Invite secret token.');
+                                }}
+                                className="inline-flex items-center gap-1 text-[11px] font-mono text-slate-500 hover:text-[#E11D48] cursor-pointer"
+                              >
+                                <RefreshCw className="w-3 h-3" />
+                                Rotate Secret
+                              </button>
+                            )}
+                          </div>
+                        )}
                         <p className="text-xs text-slate-600 dark:text-[#8B95A5] leading-relaxed">
-                          Open this local LAN URL on any laptop, phone, or tablet on the same
-                          Wi-Fi. Guests join straight from their browser with zero cloud servers.
+                          {inviteKind === 'manager' && role === 'host'
+                            ? 'Co-Director invite link: grants scene switching, overlays, and People controls once admitted by Host.'
+                            : 'Open this local LAN URL on any laptop, phone, or tablet on the same Wi-Fi. Guests join straight from their browser with zero cloud servers.'}
                         </p>
                         <div className="flex gap-2">
                           <input
@@ -821,17 +873,61 @@ export const ConnectPeerModal: React.FC<ConnectPeerModalProps> = ({
                 /* Browser Shareable Invite Link Card */
                 <div className="p-4 rounded-lg border border-slate-200 dark:border-[#262B34] bg-slate-50 dark:bg-[#191D24] grid grid-cols-1 sm:grid-cols-12 gap-4 items-center">
                   <div className="sm:col-span-8 space-y-2.5">
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="text-xs font-semibold text-slate-900 dark:text-[#F2F4F8]">
-                        1-Click Guest Invite Link
+                        {role === 'host' && inviteKind === 'manager'
+                          ? '1-Click Manager Co-Director Invite'
+                          : '1-Click Guest Invite Link'}
                       </span>
                       <span className="font-mono text-xs font-semibold text-[#E11D48]">
                         ROOM {roomCode}
                       </span>
                     </div>
+                    {role === 'host' && (
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="inline-flex items-center gap-1 p-0.5 rounded-md bg-slate-200/70 dark:bg-[#0E1013] border border-slate-200 dark:border-[#262B34]">
+                          <button
+                            type="button"
+                            onClick={() => setInviteKind('guest')}
+                            className={`px-2 py-1 text-[11px] font-medium rounded cursor-pointer ${
+                              inviteKind === 'guest'
+                                ? 'bg-white dark:bg-[#1E232B] text-slate-900 dark:text-[#F2F4F8]'
+                                : 'text-slate-600 dark:text-[#8B95A5]'
+                            }`}
+                          >
+                            Guest Invite
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setInviteKind('manager')}
+                            className={`px-2 py-1 text-[11px] font-medium rounded cursor-pointer ${
+                              inviteKind === 'manager'
+                                ? 'bg-[#E11D48] text-white'
+                                : 'text-slate-600 dark:text-[#8B95A5]'
+                            }`}
+                          >
+                            Manager Invite
+                          </button>
+                        </div>
+                        {inviteKind === 'manager' && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              rotateManagerInviteToken();
+                              onNotify('Rotated Manager Invite secret token.');
+                            }}
+                            className="inline-flex items-center gap-1 text-[11px] font-mono text-slate-500 hover:text-[#E11D48] cursor-pointer"
+                          >
+                            <RefreshCw className="w-3 h-3" />
+                            Rotate Secret
+                          </button>
+                        )}
+                      </div>
+                    )}
                     <p className="text-xs text-slate-600 dark:text-[#8B95A5] leading-relaxed">
-                      Send this link to any guest on the same host or signaling relay. They enter
-                      their name, attach cameras or screens, and knock for admission.
+                      {role === 'host' && inviteKind === 'manager'
+                        ? 'Share with a trusted co-producer. They join with an encrypted Manager token and unlock Scene & People controls once you admit them.'
+                        : 'Send this link to any guest on the same host or signaling relay. They enter their name, attach cameras or screens, and knock for admission.'}
                     </p>
                     <div className="flex gap-2">
                       <input

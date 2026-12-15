@@ -11,6 +11,7 @@
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
     "build:wasm": "wasm-pack build iroh-wasm --target web --release --out-dir ../public/wasm",
+    "mcp:stdio": "node scripts/fieldcast-mcp-stdio.mjs",
     "tauri": "tauri"
   },
   "dependencies": {

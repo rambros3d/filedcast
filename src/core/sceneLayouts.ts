@@ -22,7 +22,7 @@ function pairScreensWithOwnerCameras(sources: MediaSourceItem[]): {
   pairs: ScreenCamPair[];
   unpairedCameras: MediaSourceItem[];
 } {
-  const screens = sources.filter((s) => s.kind === 'screen');
+  const screens = sources.filter((s) => s.kind === 'screen' || s.kind === 'chat');
   const cameras = sources.filter((s) => s.kind === 'camera');
   const usedCamIds = new Set<string>();
 
@@ -402,7 +402,7 @@ export function getTemplatesForComposition(
 
 export function getDefaultLayoutIdForSources(sources: MediaSourceItem[]): string {
   const cams = sources.filter((s) => s.kind === 'camera').length;
-  const scrs = sources.filter((s) => s.kind === 'screen').length;
+  const scrs = sources.filter((s) => s.kind === 'screen' || s.kind === 'chat').length;
   const templates = getTemplatesForComposition(cams, scrs);
   return templates[0]?.id || 'cam-1-full';
 }
@@ -421,7 +421,7 @@ export function computeSceneGeometry(
   const full = { x: PAD, y: PAD, w: 1 - PAD * 2, h: 1 - PAD * 2 };
   const bleed = { x: 0, y: 0, w: 1, h: 1 };
 
-  const screens = capped.filter((s) => s.kind === 'screen');
+  const screens = capped.filter((s) => s.kind === 'screen' || s.kind === 'chat');
   const cameras = capped.filter((s) => s.kind === 'camera');
   const { pairs, unpairedCameras } = pairScreensWithOwnerCameras(capped);
 
@@ -438,7 +438,7 @@ export function computeSceneGeometry(
     w: box.w,
     h: box.h,
     zIndex: isPip ? 10 : 0,
-    fit: src.kind === 'screen' ? 'contain' : 'cover',
+    fit: src.kind === 'screen' || src.kind === 'chat' ? 'contain' : 'cover',
     isPip,
     pairedOwnerName,
   });

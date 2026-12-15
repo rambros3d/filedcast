@@ -3,6 +3,7 @@ import type {
   BroadcastScene,
   LowerThirdItem,
   MediaSourceItem,
+  StreamChatMessage,
   TransitionMode,
 } from '../core/types';
 
@@ -13,6 +14,7 @@ export interface ProgramCompositorState {
   isRecording: boolean;
   isLive: boolean;
   activeLowerThird: LowerThirdItem | null;
+  pinnedChatMessage?: StreamChatMessage | null;
   tickerEnabled: boolean;
   tickerText: string;
   showBugEnabled: boolean;
@@ -182,6 +184,16 @@ export class ProgramCompositor {
     if (st.activeLowerThird) {
       this.drawLowerThird(ctx, W, H, st.activeLowerThird, st.tickerEnabled);
     }
+    if (st.pinnedChatMessage) {
+      this.drawPinnedChatOverlay(
+        ctx,
+        W,
+        H,
+        st.pinnedChatMessage,
+        st.tickerEnabled,
+        Boolean(st.activeLowerThird)
+      );
+    }
     if (st.tickerEnabled && st.tickerText.trim()) {
       this.drawTicker(ctx, W, H, st.tickerText);
     }
@@ -298,7 +310,12 @@ export class ProgramCompositor {
 
       ctx.fillStyle = '#F2F4F8';
       ctx.font = `500 ${r.isPip ? 13 : 15}px "Public Sans", sans-serif`;
-      const tag = src.kind === 'screen' ? `${src.ownerName} · ${src.label}` : src.ownerName;
+      const tag =
+        src.kind === 'chat'
+          ? 'LIVE CHAT'
+          : src.kind === 'screen'
+            ? `${src.ownerName} · ${src.label}`
+            : src.ownerName;
       ctx.fillText(tag, x + 12, y + h - 10, w - 24);
 
       ctx.restore();
@@ -419,6 +436,76 @@ export class ProgramCompositor {
     ctx.fillStyle = '#CBD5E1';
     ctx.font = '400 15px "Public Sans", sans-serif';
     ctx.fillText(item.title, x + 20, y + 54);
+  }
+
+  private drawPinnedChatOverlay(
+    ctx: CanvasRenderingContext2D,
+    W: number,
+    H: number,
+    msg: StreamChatMessage,
+    hasTicker: boolean,
+    hasLowerThird: boolean
+  ): void {
+    const maxW = Math.min(620, W - 72);
+    const padX = 22;
+    const textMaxW = maxW - padX * 2 - 8;
+
+    ctx.font = '500 18px "Public Sans", sans-serif';
+    const words = msg.text.trim().split(/\s+/);
+    const lines: string[] = [];
+    let current = '';
+    for (const word of words) {
+      const candidate = current ? `${current} ${word}` : word;
+      if (ctx.measureText(candidate).width <= textMaxW) {
+        current = candidate;
+      } else {
+        if (current) lines.push(current);
+        current = word;
+        if (lines.length >= 3) break;
+      }
+    }
+    if (current && lines.length < 3) lines.push(current);
+    if (lines.length === 0) lines.push('');
+
+    const headerH = 30;
+    const lineH = 24;
+    const boxH = headerH + lines.length * lineH + 22;
+    const x = hasLowerThird ? W - maxW - 36 : 36;
+    const y = H - boxH - (hasTicker ? 54 : 26);
+
+    ctx.save();
+    ctx.fillStyle = 'rgba(11, 13, 17, 0.94)';
+    ctx.beginPath();
+    ctx.roundRect(x, y, maxW, boxH, 8);
+    ctx.fill();
+
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    const accent = msg.platform === 'twitch' ? '#9146FF' : '#E11D48';
+    ctx.fillStyle = accent;
+    ctx.fillRect(x, y, 5, boxH);
+
+    // Header: PLATFORM · AUTHOR [· ROLE]
+    const platformLabel = msg.platform === 'twitch' ? 'TWITCH' : 'YOUTUBE';
+    ctx.font = '600 12px "JetBrains Mono", monospace';
+    ctx.fillStyle = msg.platform === 'twitch' ? '#C084FC' : '#FB7185';
+    ctx.fillText(platformLabel, x + padX, y + 24);
+    const platW = ctx.measureText(platformLabel).width;
+
+    ctx.font = '600 15px "Plus Jakarta Sans", sans-serif';
+    ctx.fillStyle = '#F2F4F8';
+    const authorHeader = msg.roleBadge ? ` · ${msg.authorName} (${msg.roleBadge})` : ` · ${msg.authorName}`;
+    ctx.fillText(authorHeader, x + padX + platW + 4, y + 24, textMaxW - platW - 8);
+
+    // Body lines
+    ctx.font = '500 18px "Public Sans", sans-serif';
+    ctx.fillStyle = '#E2E8F0';
+    lines.forEach((line, idx) => {
+      ctx.fillText(line, x + padX, y + headerH + 18 + idx * lineH, textMaxW);
+    });
+    ctx.restore();
   }
 
   private drawTicker(

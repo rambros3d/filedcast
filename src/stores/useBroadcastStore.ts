@@ -117,7 +117,7 @@ function resolveLayoutForPinned(
     .map((id) => allSources.find((s) => s.sourceId === id))
     .filter((s): s is MediaSourceItem => Boolean(s));
   const cams = active.filter((s) => s.kind === 'camera').length;
-  const scrs = active.filter((s) => s.kind === 'screen').length;
+  const scrs = active.filter((s) => s.kind === 'screen' || s.kind === 'chat').length;
   const valid = getTemplatesForComposition(cams, scrs);
   if (valid.length === 0) return currentLayoutId;
   if (!autoLayout && valid.some((t) => t.id === currentLayoutId)) {

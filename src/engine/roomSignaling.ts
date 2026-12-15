@@ -37,6 +37,8 @@ export interface RoomSignalingCallbacks {
     runtimeMode?: RuntimeMode;
     supportedProtocols?: MediaProtocol[];
     irohTicket?: string;
+    requestedManager?: boolean;
+    managerToken?: string;
   }) => void;
   onRoomWaiting: (info: { roomCode: string; hostName: string; roomTitle: string }) => void;
   onRoomAdmitted: (info: RoomAdmittedInfo) => void;
@@ -165,6 +167,8 @@ export class RoomSignalingService {
           runtimeMode: guestRuntimeMode,
           supportedProtocols: guestProtocols,
           irohTicket: guestTicket,
+          requestedManager: Boolean(msg.requestedManager),
+          managerToken: typeof msg.managerToken === 'string' ? msg.managerToken : undefined,
         });
       }
     } else if (msg.type === 'iroh:waiting') {
@@ -333,6 +337,8 @@ export class RoomSignalingService {
                 runtimeMode: guestRuntimeMode,
                 supportedProtocols: guestProtocols,
                 irohTicket: guestTicket,
+                requestedManager: Boolean(msg.requestedManager),
+                managerToken: typeof msg.managerToken === 'string' ? msg.managerToken : undefined,
               });
             } else {
               this.bc?.postMessage({
@@ -351,6 +357,8 @@ export class RoomSignalingService {
                 runtimeMode: guestRuntimeMode,
                 supportedProtocols: guestProtocols,
                 irohTicket: guestTicket,
+                requestedManager: Boolean(msg.requestedManager),
+                managerToken: typeof msg.managerToken === 'string' ? msg.managerToken : undefined,
               });
             }
           }
@@ -502,6 +510,8 @@ export class RoomSignalingService {
               runtimeMode: parseRuntimeMode(msg.runtimeMode),
               supportedProtocols: parseProtocols(msg.supportedProtocols),
               irohTicket: typeof msg.irohTicket === 'string' ? msg.irohTicket : undefined,
+              requestedManager: Boolean(msg.requestedManager),
+              managerToken: typeof msg.managerToken === 'string' ? msg.managerToken : undefined,
             });
           } else if (msg.type === 'room:peer-auto-admitted' && msg.peerId) {
             this.callbacks.onPeerAutoAdmitted({
@@ -511,6 +521,8 @@ export class RoomSignalingService {
               runtimeMode: parseRuntimeMode(msg.runtimeMode),
               supportedProtocols: parseProtocols(msg.supportedProtocols),
               irohTicket: typeof msg.irohTicket === 'string' ? msg.irohTicket : undefined,
+              requestedManager: Boolean(msg.requestedManager),
+              managerToken: typeof msg.managerToken === 'string' ? msg.managerToken : undefined,
             });
           } else if (msg.type === 'room:waiting') {
             this.callbacks.onRoomWaiting({
@@ -608,7 +620,13 @@ export class RoomSignalingService {
     displayName: string,
     sourceSummary: string,
     via: 'invite-link' | 'lan',
-    profile?: { runtimeMode?: RuntimeMode; supportedProtocols?: MediaProtocol[]; irohTicket?: string }
+    profile?: {
+      runtimeMode?: RuntimeMode;
+      supportedProtocols?: MediaProtocol[];
+      irohTicket?: string;
+      requestedManager?: boolean;
+      managerToken?: string;
+    }
   ): void {
     const normalized = roomCode.trim().toUpperCase();
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
@@ -622,6 +640,8 @@ export class RoomSignalingService {
         runtimeMode: profile?.runtimeMode,
         supportedProtocols: profile?.supportedProtocols,
         irohTicket: profile?.irohTicket,
+        requestedManager: profile?.requestedManager,
+        managerToken: profile?.managerToken,
       });
     } else if (this.bc) {
       this.bc.postMessage({
@@ -634,6 +654,8 @@ export class RoomSignalingService {
         runtimeMode: profile?.runtimeMode,
         supportedProtocols: profile?.supportedProtocols,
         irohTicket: profile?.irohTicket,
+        requestedManager: profile?.requestedManager,
+        managerToken: profile?.managerToken,
       });
     }
   }
@@ -643,7 +665,13 @@ export class RoomSignalingService {
     roomCode: string,
     displayName: string,
     sourceSummary: string,
-    profile?: { runtimeMode?: RuntimeMode; supportedProtocols?: MediaProtocol[]; irohTicket?: string }
+    profile?: {
+      runtimeMode?: RuntimeMode;
+      supportedProtocols?: MediaProtocol[];
+      irohTicket?: string;
+      requestedManager?: boolean;
+      managerToken?: string;
+    }
   ): Promise<boolean> {
     if (!this.irohBridge) return false;
     const normalized = (roomCode || 'IROH').trim().toUpperCase();
@@ -657,6 +685,8 @@ export class RoomSignalingService {
       runtimeMode: profile?.runtimeMode,
       supportedProtocols: profile?.supportedProtocols,
       irohTicket: profile?.irohTicket,
+      requestedManager: profile?.requestedManager,
+      managerToken: profile?.managerToken,
     });
   }
 
